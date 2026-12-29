@@ -1,0 +1,25 @@
+# PII Mask & Unmask: files that must never go into the repository.
+# The tool itself has no spreadsheets or .json files, so all of them are blocked.
+
+# Key files (they hold real names, IDs, and emails) and any other .json
+*.json
+*.JSON
+
+# Rosters, masked files, and restored files
+*.csv
+*.CSV
+*.tsv
+*.TSV
+*.xls*
+*.XLS*
+*.ods
+*.numbers
+
+# Zip files, which could contain any of the above
+*.zip
+
+# Clutter made by the computer
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*
