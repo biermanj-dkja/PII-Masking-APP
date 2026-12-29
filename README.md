@@ -86,7 +86,7 @@ The self-test covers the tool's rules. These checks cover the real browsers and 
 
 Use only the sample data. In each one:
 
-1. **Self-test.** Open the page from the place staff will use it. At the bottom, open **Self-test** and click **Run self-test**. *Working:* "All 76 checks passed", with none skipped. It can take a minute or more on a Chromebook. Note the "Longest pause" in the Performance line.
+1. **Self-test.** Open the page from the place staff will use it. At the bottom, open **Self-test** and click **Run self-test**. *Working:* "All 77 checks passed", with none skipped. It can take a minute or more on a Chromebook. Note the "Longest pause" in the Performance line.
 2. **Mask.** Click **Load sample data**, check "I checked the type of every column", and click **Mask the file**. *Working:* 3 blockers for the "Parent Contact" column, and downloads are off.
 3. **Fix and download.** Click **Mask it everywhere** on each blocker, check "I have reviewed the warnings above", and download the masked file and a key protected with a passphrase. *Working:* both files are in Downloads, and the names end in `_MASKED.xlsx` and `.pmkey.json`.
 4. **Open the masked file** in Google Sheets or Excel. *Working:* labels instead of names, IDs, and emails; dates and percentages look normal; no comment on the first row.

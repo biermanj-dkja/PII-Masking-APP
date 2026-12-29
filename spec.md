@@ -308,6 +308,7 @@ Each check becomes required at the build step that builds the feature it tests. 
 - Dates stay dates; the percentage keeps full precision; blank cells stay blank; leading zeros in original IDs restore exactly.
 - **Both key formats, Mask/Unmask round trip:** for the unencrypted format and the encrypted format, mask the sample data → save the key → load the key → unmask gives identical restored output.
 - **Both key formats, View key and reuse (step 6):** for each format, View key shows the same entries, and reusing the key keeps existing labels and continues numbering for new values.
+- **Several files with one key:** for each key format, mask three files in a row, reusing the newest key each time, with new values in files 2 and 3. Values already in the key keep their labels. The last key restores all three files and a merged file exactly. An older key lists the newer labels as not in the key.
 - **Defaults and fields:** a new project's "Protect this key with a passphrase" checkbox starts unchecked, no passphrase fields are shown, and the key file name ends in `_UNENCRYPTED.pmkey.json`. Checking the box shows the passphrase fields; unchecking hides them. An unencrypted key loads in Unmask without asking for a passphrase (and in View key, step 6).
 - **Encryption:** encryption round-trips; a wrong passphrase fails cleanly; two saves of the same key use different IVs and salts; an encrypted key file name is `<label>.pmkey.json`.
 - **Passphrase handling:** the passphrase is used exactly as typed: a passphrase with a trailing space does not unlock a key made without it, and the same accented letter typed as one code point versus two does not unlock the other's key. 11 characters are rejected and 12 accepted, counted as code points (12 emoji are accepted). A passphrase that starts or ends with a space shows the hint but is allowed.
@@ -334,6 +335,7 @@ Cover:
   - Unencrypted: anyone who gets the file can read the mappings, and deliberate edits to it can't be detected. Convenient: no passphrase to forget.
   - Encrypted: the mappings can't be read without the passphrase, and changes to the entries or identifying fields are detected. Only as strong as the passphrase; a forgotten passphrase can't be recovered.
   - Downloading a protected key later does not protect or remove unprotected copies saved earlier; delete those copies from wherever they were saved or shared.
+- **Masking several files with the same key:** reuse the newest key for each file; new values are added to the key, so download the key again after every file; unmask the combined result with the newest key.
 - What "reversible" means (semantic restoration, as defined above).
 - **Known limitations:**
   - It protects only what it is told about.

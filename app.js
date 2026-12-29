@@ -8577,6 +8577,95 @@
       }
     },
     {
+      name: 'Several files with one key: for each key format, three files masked in a row, reusing the newest key each time, with new values in files 2 and 3; values already in the key keep their labels; the last key restores all three files and a merged file exactly; an older key lists the newer labels as not in the key',
+      needsEncryption: true,
+      fn: async function () {
+        const H = ['First Name', 'Last Name', 'Student ID', 'Email', 'Comments'];
+        const files = [
+          [H,
+            ['Ana', 'Lopez', '004512', 'ana.l@school.example', 'Ana helped Ben today.'],
+            ['Ben', 'Carter', '004513', 'ben.c@school.example', 'Ben is on track.'],
+            ['Joe', 'Nguyen', '004514', 'joe.n@school.example', '']],
+          [H,
+            ['Ben', 'Carter', '004513', 'ben.c@school.example', 'Worked with Zebulon.'],
+            ['Zebulon', 'Quintrell', '005001', 'zeb.q@school.example', ''],
+            ['Joe', 'Okonkwo', '005002', 'joe.o@school.example', 'Joe met Ben.']],
+          [H,
+            ['Ana', 'Lopez', '004512', 'ana.l@school.example', ''],
+            ['Zebulon', 'Quintrell', '005001', 'zeb.q@school.example', 'Zebulon helped Marisol.'],
+            ['Marisol', 'Tanaka', '006001', 'mar.t@school.example', 'New this week.']]
+        ];
+        // File 1: 3 first names, 3 last names, 3 IDs, 3 emails. File 2 adds Zebulon, 2 last names,
+        // 2 IDs, and 2 emails. File 3 adds Marisol, Tanaka, an ID, and an email.
+        const keySizes = [12, 19, 23];
+        async function restore(rows, key) {
+          return (await applyUnmask(await scanForUnmask(rows, buildKeyIndex(key.entries)), { neutralize: true })).rows;
+        }
+        const formats = [PROTECTION_NONE, PROTECTION_PASSPHRASE];
+        for (let f = 0; f < formats.length; f++) {
+          const pass = formats[f] === PROTECTION_PASSPHRASE ? TEST_PASSPHRASE : null;
+          const masked = [];
+          const keys = [];
+          let keyText = '';
+          for (let i = 0; i < files.length; i++) {
+            const where = 'File ' + (i + 1) + ' (' + formats[f] + '): ';
+            await uiLoadCsv(files[i], 'class' + (i + 1) + '.csv');
+            if (i > 0) assert(await uiReuseKey(keyText, pass), where + 'the key was not loaded for reuse: ' + $('mask-reuse-error').textContent);
+            setColumnTypeOnPage(4, 'free');
+            await uiRunMask();
+            const r = state.mask.result;
+            assert(r, where + 'masking failed: ' + $('mask-error').textContent);
+            assert(r.leak.blockers.length === 0, where + 'blockers were found: ' + JSON.stringify(r.leak.blockers.map(function (b) { return b.value; })));
+            masked.push([r.outHeader].concat(r.outRows).map(function (row) { return row.slice(); }));
+            const flat = JSON.stringify(masked[i].slice(1));
+            files.forEach(function (rows) {
+              rows.slice(1).forEach(function (row) {
+                row.slice(0, 4).forEach(function (v) { assert(flat.indexOf(v) === -1, where + '"' + v + '" is still in the masked file'); });
+              });
+            });
+            $('mask-reviewed').checked = true;
+            $('mask-reviewed').dispatchEvent(new Event('change'));
+            if (i === 0 && pass) {
+              $('mask-key-protect').click();
+              setMaskPassphrase(pass);
+            }
+            assert(await downloadKey(), where + 'the key was not saved: ' + $('mask-key-error').textContent);
+            keyText = await lastDownload().blob.text();
+            const key = await loadKeyText(keyText, pass);
+            assert(key.protection === formats[f], where + 'the key was saved in the wrong format');
+            assert(key.entries.length === keySizes[i], where + 'the key has ' + key.entries.length + ' entries, expected ' + keySizes[i]);
+            if (i > 0) {
+              keys[i - 1].entries.forEach(function (e) {
+                const n = key.entries.filter(function (x) { return x.label === e.label; })[0];
+                assert(n && n.type === e.type && n.original === e.original, where + 'entry ' + e.label + ' changed or is missing');
+              });
+            }
+            keys.push(key);
+          }
+          // Each file restores exactly with its own key and with every newer key.
+          for (let i = 0; i < files.length; i++) {
+            for (let k = i; k < keys.length; k++) {
+              assert(same(await restore(masked[i], keys[k]), files[i]), 'File ' + (i + 1) + ' was not restored exactly with key ' + (k + 1) + ' (' + formats[f] + ')');
+            }
+          }
+          // The three files merged in another order, as an AI tool might return them.
+          const order = [2, 0, 1];
+          let mergedMasked = [H];
+          let mergedReal = [H];
+          order.forEach(function (i) {
+            mergedMasked = mergedMasked.concat(masked[i].slice(1));
+            mergedReal = mergedReal.concat(files[i].slice(1));
+          });
+          assert(same(await restore(mergedMasked, keys[2]), mergedReal), 'The merged file was not restored exactly (' + formats[f] + ')');
+          // An older key can't know the newer labels, so it lists them.
+          const old = await scanForUnmask(masked[1], buildKeyIndex(keys[0].entries));
+          assert(old.counts.unknown === 8, 'The file 1 key listed ' + old.counts.unknown + ' labels in file 2 as not in the key, expected 8');
+          startOverMask();
+        }
+        return 'In both formats, the key grew from 12 to 19 to 23 entries, and the last key restored all three files and the merged file';
+      }
+    },
+    {
       name: 'Reuse modes (step 6): a reused encrypted key starts with protection checked and no new passphrase fields; it saves as an encrypted key that unlocks with the same passphrase, with a new salt and IV and the same "created"; unchecking shows the inline downgrade warning, and only then does it save unencrypted; a reused unencrypted key starts unchecked',
       needsEncryption: true,
       fn: async function () {
