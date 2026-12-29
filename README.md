@@ -6,19 +6,18 @@ Everything happens inside the browser tab. Nothing is uploaded or saved by the p
 
 The masked file is **pseudonymized**, not anonymous: anyone with the key can turn the labels back into real values, and small details may still identify someone. Follow your district's rules on student data.
 
-Free to use, change, and share under the [MIT License](LICENSE). It comes with no warranty.
-
 **Contents**
 1. [Files](#1-files)
 2. [Where to host it](#2-where-to-host-it)
 3. [SheetJS version](#3-sheetjs-version)
 4. [How to check that no data is sent](#4-how-to-check-that-no-data-is-sent)
 5. [Manual checks before rollout](#5-manual-checks-before-rollout)
-6. [What "reversible" means](#6-what-reversible-means)
-7. [What each key format protects](#7-what-each-key-format-protects)
-8. [Key file formats](#8-key-file-formats)
-9. [Known limitations](#9-known-limitations)
-10. [Credits and licenses](#10-credits-and-licenses)
+6. [Masking several files with the same key](#6-masking-several-files-with-the-same-key)
+7. [What "reversible" means](#7-what-reversible-means)
+8. [What each key format protects](#8-what-each-key-format-protects)
+9. [Key file formats](#9-key-file-formats)
+10. [Known limitations](#10-known-limitations)
+11. [Credits and licenses](#11-credits-and-licenses)
 
 ## 1. Files
 
@@ -31,7 +30,7 @@ The tool is four files. Keep them together in one folder, with these exact names
 | `styles.css` | How the page looks |
 | `xlsx.full.min.js` | SheetJS, the library that reads and writes Excel files |
 
-There is nothing to install. The other files are not needed to run the tool: this README, `spec.md`, `LICENSE` (this tool's license), and `SheetJS-LICENSE.txt` (the license for SheetJS). If you share or host a copy of the tool, include this README and both license files with it.
+There is nothing to install. This README and `spec.md` are not needed to run the tool.
 
 ## 2. Where to host it
 
@@ -56,7 +55,7 @@ There is nothing to install. The other files are not needed to run the tool: thi
 
 - **Version:** SheetJS Community Edition **0.20.3**, file `xlsx.full.min.js`
 - **Source:** the official SheetJS CDN, https://cdn.sheetjs.com/ (file: `https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js`)
-- **License:** Apache License 2.0 (see `SheetJS-LICENSE.txt` and section 10)
+- **License:** Apache License 2.0
 - **SHA-256 of the copy this tool was tested with:** `cc015130aa8521e7f088f88898eba949ccdcbfb38df0bd129b44b7273c3a6f41`
 
 Don't get it from npm or cdnjs; the copies there are outdated. Don't edit the file. If you change to another version, run the self-test and manual checks again and update this section.
@@ -97,14 +96,50 @@ Use only the sample data. In each one:
 8. **Keyboard only.** Press **Tab** through Mask steps 1 and 2. *Working:* a dark orange outline always shows where you are, and Enter or Space works the buttons.
 9. **Network check** from section 4.
 
-## 6. What "reversible" means
+## 6. Masking several files with the same key
+
+Do this when an AI tool will combine or compare several files, such as one export per class. The same student gets the same labels in every file, and one key unmasks the combined result.
+
+**The rule: always reuse the newest key, and download the key again after every file.**
+
+### Steps
+
+This example uses three class files.
+
+1. **Class 1.** Mask it as usual. Download the masked file **and the key**.
+2. **Class 2.** Click **Start over** and choose the file. In step 2, open **More options**. Under **Reuse an existing key**, choose the **Class 1 key**. If it is protected, type its passphrase and click **Unlock key**. Mask the file, then download the masked file **and the new key**.
+3. **Class 3.** Do the same, but choose the **Class 2 key**. Download the masked file **and the new key**. This last key covers all three classes.
+4. **AI tool.** Give it the three masked files and the AI instructions. Never give it a key. Ask for the result as one sheet, because Unmask restores one sheet at a time.
+5. **Unmask.** Use the AI's file with the **Class 3 key**, the newest one.
+
+### When a file has names the key hasn't seen
+
+- **New names, IDs, and emails are added to the key as you mask.** They get new labels, numbered after the highest ones already in the key. If the key stops at `First-20`, new first names start at `First-21`.
+- **Existing labels never change**, so files you masked earlier still unmask correctly with the newer key.
+- **You must download the key again.** The page can't change the key file already on your computer. The additions are only in the key you download in step 4 of Mask, which holds everything from the old key plus the new entries.
+- **If you unmask with an older key**, labels added later stay as labels. The page lists them as "Not in your key".
+
+To check, look at the summary in Mask step 3. It shows how many labels came from the reused key and how many were added.
+
+A new name is added automatically only if it is in a column you marked as a name. For a name that appears only inside comments, add it to **Extra words to mask**.
+
+### Tips
+
+- **Don't start a new key for each file.** `First-1` would then mean a different person in each file, and the combined result could restore the wrong names without any warning. Reusing the Class 1 key for both Class 2 and Class 3 causes the same problem.
+- **Type a different project label for each file**, such as `fall-class-2`. Otherwise the page uses the old key's label, and the downloads have the same names as the earlier ones.
+- **Choose the same column types in every file.** For example, mark the student ID column as "ID number" each time.
+- **Make sure IDs are written the same way.** `00123` and `123` get different labels.
+- **Ask the AI to match people by ID, not by name.** Two students named Joe share one first-name label.
+- **Keep the newest key safe.** Once you have checked the restored result, you can delete the older keys.
+
+## 7. What "reversible" means
 
 - Each placeholder label is restored to the real value it stands for: the right name, ID, or email.
 - Spellings that were merged during masking (such as "joe " and "JOE") come back as one standard spelling ("Joe"), not in their exact original form.
 - Cells the tool did not mask stay as they were, with one exception. In a restored **.csv** file, a text cell that starts with `=`, `+`, `@`, a tab, or a carriage return, or with `-` when it isn't a plain number, gets a single quote (`'`) at the start so it can't run as a formula. A restored **.xlsx** file doesn't need this, because its text is written as plain text cells.
 - The tool can't rebuild your original file from AI output. The AI may have reordered, summarized, or rewritten the content. Keep the original in approved school storage.
 
-## 7. What each key format protects
+## 8. What each key format protects
 
 The key holds the real names, IDs, and emails behind the labels. **Treat both formats as sensitive.** Never give either one to an AI tool, and never store it next to the masked file.
 
@@ -119,7 +154,7 @@ The key holds the real names, IDs, and emails behind the labels. **Treat both fo
 - An encrypted key can't detect a replacement made by someone who knows the passphrase.
 - **Downloading a protected key later does not protect or remove unprotected copies saved earlier.** Delete those copies from wherever they were saved or shared.
 
-## 8. Key file formats
+## 9. Key file formats
 
 This section has everything needed to read or decrypt a key without this tool.
 
@@ -215,7 +250,7 @@ for e in json.loads(plain):
 
 Save it as `read_key.py`, then run `python read_key.py your-key.pmkey.json`. An `InvalidTag` error means the passphrase is wrong or the file was changed.
 
-## 9. Known limitations
+## 10. Known limitations
 
 - **It protects only what it is told about.** A column left as "Keep as-is" is copied as it is.
 - **The leak check finds likely PII but cannot guarantee none remains.** Read through the masked file before you share it.
@@ -227,13 +262,7 @@ Save it as `read_key.py`, then run `python read_key.py your-key.pmkey.json`. An 
 - **A text formula with an empty saved result is treated as a blank cell.**
 - **With very large .xlsx files, the page can pause for a few seconds while the file is read or saved.** The page shows "Reading file..." or "Writing file..." first. Wait for it to finish.
 
-## 10. Credits and licenses
-
-### This tool
-
-PII Mask & Unmask is released under the **MIT License**. The full text and copyright notice are in [`LICENSE`](LICENSE). In short: you can use, change, and share it, including commercially, as long as you keep the copyright and license notice. It is provided "as is", with no warranty.
-
-The parts listed below come from other projects and keep their own licenses.
+## 11. Credits and licenses
 
 ### Redactor
 
@@ -293,22 +322,4 @@ SOFTWARE.
 
 ### SheetJS
 
-Excel files are read and written with **SheetJS Community Edition** (https://sheetjs.com/), used unchanged. It is not covered by this tool's MIT License. It has its own license, the Apache License 2.0; the full text is in [`SheetJS-LICENSE.txt`](SheetJS-LICENSE.txt).
-
-```
-SheetJS Community Edition -- https://sheetjs.com/
-
-Copyright (C) 2012-present   SheetJS LLC
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-```
+Excel files are read and written with SheetJS Community Edition (https://sheetjs.com/), Apache License 2.0. The file is used unchanged.
