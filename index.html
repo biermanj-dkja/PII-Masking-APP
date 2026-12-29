@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PII Mask &amp; Unmask</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <h1>PII Mask &amp; Unmask</h1>
+    <p class="tagline">Replace student and staff names, IDs, and emails with placeholder labels before using a spreadsheet with AI, then put the real values back afterward. The masked file is pseudonymized, not anonymous.</p>
+    <p class="banner" role="note"><span class="banner-icon" aria-hidden="true">&#128274;</span> Files are processed only on this device. Nothing is uploaded or saved.</p>
+  </header>
+
+  <div id="random-unavailable" class="alert alert-error" role="alert" hidden></div>
+  <div id="encryption-unavailable" class="alert alert-warning" role="status" hidden></div>
+
+  <details class="panel-details checklist">
+    <summary>Before using AI</summary>
+    <ul>
+      <li>The original file stays in approved school storage.</li>
+      <li>Only the _MASKED file goes to AI.</li>
+      <li>Paste the "AI instructions" along with the file.</li>
+      <li>The key stays private, never next to the masked file. A key without a passphrase can be read by anyone who gets it.</li>
+      <li>Restored files never go to AI.</li>
+    </ul>
+  </details>
+
+  <div class="tabs" role="tablist" aria-label="Tool mode">
+    <button type="button" class="tab" role="tab" id="tab-mask" aria-controls="panel-mask" aria-selected="true">Mask</button>
+    <button type="button" class="tab" role="tab" id="tab-unmask" aria-controls="panel-unmask" aria-selected="false" tabindex="-1">Unmask</button>
+    <button type="button" class="tab" role="tab" id="tab-view" aria-controls="panel-view" aria-selected="false" tabindex="-1">View key</button>
+  </div>
+
+  <main id="main">
+    <!-- ===================== MASK ===================== -->
+    <section id="panel-mask" class="tab-panel" role="tabpanel" aria-labelledby="tab-mask" tabindex="-1">
+      <div class="panel-top">
+        <p class="panel-intro">Mask a spreadsheet before giving it to an AI tool.</p>
+        <button type="button" id="mask-start-over" class="btn btn-secondary">Start over</button>
+      </div>
+
+      <div id="mask-error" class="alert alert-error" role="alert" hidden></div>
+
+      <ol class="steps">
+        <!-- Step 1 -->
+        <li class="step" id="mask-step-1">
+          <h2 class="step-title" tabindex="-1"><span class="step-num">1</span> Choose your file</h2>
+          <p>Choose an Excel workbook (.xlsx) or a .csv file from your computer. It is read only inside this browser tab.</p>
+          <div class="file-row">
+            <label class="btn btn-primary file-label" for="mask-file">
+              Choose file
+              <input type="file" id="mask-file" class="visually-hidden" accept=".xlsx,.csv,.xls,.xlsm,.xlsb,.ods,.numbers,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            </label>
+            <span class="or-text">or</span>
+            <button type="button" id="mask-load-sample" class="btn btn-secondary">Load sample data</button>
+          </div>
+          <p class="hint">Sample data is made up. It contains no real people.</p>
+
+          <div id="mask-read-progress" class="progress-wrap" hidden>
+            <progress id="mask-read-progress-bar" max="100" value="0">0%</progress>
+            <span id="mask-read-progress-text" class="progress-text">Reading file...</span>
+          </div>
+
+          <div id="mask-sheet-wrap" class="field sheet-field" hidden>
+            <label for="mask-sheet">Sheet to mask</label>
+            <p class="hint" id="mask-sheet-hint">This workbook has more than one sheet. Choose ONE. Only that sheet is included in the masked file. The other sheets, including hidden ones, are not included.</p>
+            <select id="mask-sheet" aria-describedby="mask-sheet-hint"></select>
+          </div>
+
+          <div id="mask-file-info" class="info-box" hidden></div>
+          <div id="mask-file-warning" class="alert alert-warning" role="status" hidden></div>
+
+          <details id="mask-step1-more" class="more-options" hidden>
+            <summary>More options</summary>
+            <p id="mask-sheet-one" class="hint" hidden></p>
+            <div class="field">
+              <label for="mask-header-row">Header row number</label>
+              <p class="hint" id="mask-header-row-hint">The row that holds the column names. Rows above it (titles, teacher or school names, report dates) are dropped.</p>
+              <div class="inline-field">
+                <input type="number" id="mask-header-row" min="1" step="1" aria-describedby="mask-header-row-hint">
+                <button type="button" id="mask-header-apply" class="btn btn-secondary">Use this row</button>
+              </div>
+            </div>
+          </details>
+        </li>
+
+        <!-- Step 2 -->
+        <li class="step" id="mask-step-2" hidden>
+          <h2 class="step-title" tabindex="-1"><span class="step-num">2</span> Confirm sensitive columns</h2>
+          <p>For each column, choose what kind of information it holds. Suggestions are based on the column name. Please check every one.</p>
+          <ul class="type-legend">
+            <li><strong>Keep as-is</strong> copies the column unchanged.</li>
+            <li><strong>Full name</strong> masks each word of a name and keeps the format (for example "Smith, Joe").</li>
+            <li><strong>Free text (scan for PII)</strong> looks inside sentences, like comments or notes, for the names, IDs, and emails found in the other columns, plus any extra words you add under "More options". You review what it finds in step 3.</li>
+            <li><strong>Remove column entirely</strong> leaves it out of the masked file. Removed columns can't be restored.</li>
+          </ul>
+
+          <div id="mask-columns" class="column-list"></div>
+
+          <details class="more-options">
+            <summary>More options</summary>
+            <div class="field">
+              <label for="mask-project-label">Project label</label>
+              <p class="hint" id="mask-project-label-hint">Used to name the downloaded files. Do not include student names.</p>
+              <input type="text" id="mask-project-label" maxlength="60" autocomplete="off" spellcheck="false" aria-describedby="mask-project-label-hint">
+            </div>
+            <div class="field reuse-field" id="mask-reuse">
+              <p class="field-title" id="mask-reuse-title">Reuse an existing key</p>
+              <p class="hint" id="mask-reuse-hint">Choose a key from an earlier masking (its name ends in .pmkey.json) to keep its labels. Names, IDs, and emails already in that key get the same labels again, and new ones get new numbers after the highest ones in the key. The key you download at the end includes everything from the old key. If the key is protected with a passphrase, you will be asked for it.</p>
+              <div class="file-row">
+                <label class="btn btn-secondary file-label" for="mask-reuse-file">
+                  Choose key to reuse
+                  <input type="file" id="mask-reuse-file" class="visually-hidden" accept=".json,application/json" aria-describedby="mask-reuse-hint">
+                </label>
+                <button type="button" id="mask-reuse-clear" class="btn btn-secondary" hidden>Stop reusing this key</button>
+              </div>
+              <div id="mask-reuse-pass-wrap" class="pass-fields" hidden>
+                <p>This key is protected with a passphrase.</p>
+                <div class="field">
+                  <label for="mask-reuse-passphrase">Passphrase for this key</label>
+                  <p class="hint" id="mask-reuse-passphrase-hint">Type it exactly as it was typed when the key was saved. Capital letters and spaces count.</p>
+                  <input type="password" id="mask-reuse-passphrase" autocomplete="off" spellcheck="false" aria-describedby="mask-reuse-passphrase-hint">
+                </div>
+                <div class="button-row">
+                  <button type="button" id="mask-reuse-unlock" class="btn btn-primary">Unlock key</button>
+                  <span id="mask-reuse-status" class="progress-text" role="status"></span>
+                </div>
+              </div>
+              <div id="mask-reuse-info" class="info-box" hidden></div>
+              <div id="mask-reuse-error" class="alert alert-error" role="alert" hidden></div>
+            </div>
+            <div class="field">
+              <label for="mask-email-domain">Placeholder email domain</label>
+              <p class="hint" id="mask-email-domain-hint">Masked emails look like Email-1@masked.example. You can change the part after the @.</p>
+              <input type="text" id="mask-email-domain" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="mask-email-domain-hint">
+            </div>
+            <div class="field">
+              <label for="mask-extra-words">Extra words to mask</label>
+              <p class="hint" id="mask-extra-words-hint">For nicknames, parent names, teacher names, or the school name. These are looked for in free-text columns. Put one entry on each line and start it with a tag: <strong>First:</strong>, <strong>Last:</strong>, or <strong>Other:</strong>. For example "First: Joey", "Last: Rivera", or "Other: Lincoln Elementary". A line without a tag is tagged Other.</p>
+              <textarea id="mask-extra-words" rows="5" autocomplete="off" spellcheck="false" aria-describedby="mask-extra-words-hint"></textarea>
+            </div>
+          </details>
+
+          <div id="mask-label-problems" class="alert alert-error" role="alert" tabindex="-1" hidden></div>
+          <div id="mask-formula-problems" class="alert alert-error" role="alert" hidden></div>
+          <div id="mask-settings-error" class="alert alert-error" role="alert" hidden></div>
+
+          <label class="check-row">
+            <input type="checkbox" id="mask-confirm-types">
+            <span>I checked the type of every column.</span>
+          </label>
+
+          <button type="button" id="mask-run" class="btn btn-primary" disabled>Mask the file</button>
+
+          <div id="mask-run-progress" class="progress-wrap" hidden>
+            <progress id="mask-run-progress-bar" max="100" value="0">0%</progress>
+            <span id="mask-run-progress-text" class="progress-text">Working...</span>
+          </div>
+        </li>
+
+        <!-- Step 3 -->
+        <li class="step" id="mask-step-3" hidden>
+          <h2 class="step-title" tabindex="-1"><span class="step-num">3</span> Review</h2>
+          <h3>Summary</h3>
+          <div id="mask-summary"></div>
+          <h3>Merged spellings</h3>
+          <p class="hint">Spellings that differ only in capital letters or extra spaces share one label. When restored, they all come back as the spelling shown first.</p>
+          <div id="mask-merged"></div>
+
+          <h3>Free-text replacements</h3>
+          <div id="mask-freetext"></div>
+          <div id="mask-freetext-status" class="alert alert-warning" role="status" hidden></div>
+          <div id="mask-apply-progress" class="progress-wrap" hidden>
+            <progress id="mask-apply-progress-bar" max="100" value="0">0%</progress>
+            <span id="mask-apply-progress-text" class="progress-text">Working...</span>
+          </div>
+
+          <h3 id="mask-leak-title" tabindex="-1">Leak check</h3>
+          <p class="hint">The finished masked file is checked for real names, IDs, and emails that are still in it.</p>
+          <div id="mask-leak"></div>
+
+          <div class="alert alert-info" id="mask-reminder">
+            <p>Small groups, unique traits, and school names can still help identify someone. The leak check finds likely PII but cannot guarantee none remains.</p>
+          </div>
+          <label class="check-row">
+            <input type="checkbox" id="mask-reviewed">
+            <span>I have reviewed the warnings above.</span>
+          </label>
+        </li>
+
+        <!-- Step 4 -->
+        <li class="step" id="mask-step-4" hidden>
+          <h2 class="step-title" tabindex="-1"><span class="step-num">4</span> Download</h2>
+          <p>Download the masked file. Only this file goes to the AI tool.</p>
+          <div id="mask-download-gate" class="alert alert-warning" role="status" hidden></div>
+          <div class="button-row">
+            <button type="button" id="mask-download-file" class="btn btn-primary">Download masked file</button>
+            <span id="mask-write-status" class="progress-text" role="status"></span>
+          </div>
+          <p id="mask-download-file-name" class="hint"></p>
+
+          <div class="ai-section">
+            <h3>AI instructions</h3>
+            <p>Paste these instructions into the AI tool along with the masked file, so it keeps the labels as they are.</p>
+            <blockquote id="mask-ai-instructions" class="ai-text"></blockquote>
+            <div class="button-row">
+              <button type="button" id="mask-copy-ai" class="btn btn-secondary">Copy AI instructions</button>
+              <span id="mask-copy-ai-status" role="status"></span>
+            </div>
+          </div>
+
+          <div class="key-section">
+            <h3>The key</h3>
+            <p>The key is what turns the labels back into real names, IDs, and emails later. You need it to unmask. Keep it private and never give it to an AI tool.</p>
+
+            <div id="mask-key-random-unavailable" class="alert alert-error" role="alert" hidden></div>
+
+            <label class="check-row">
+              <input type="checkbox" id="mask-key-protect" aria-describedby="mask-protect-unavailable">
+              <span>Protect this key with a passphrase</span>
+            </label>
+            <div id="mask-protect-unavailable" class="alert alert-warning" role="status" hidden></div>
+
+            <div id="mask-pass-fields" class="pass-fields" hidden>
+              <p class="hint" id="mask-pass-hint">Four or more random words is a good passphrase. It must be at least 12 characters long.</p>
+              <p>You will need this passphrase to use the key. A forgotten passphrase cannot be recovered.</p>
+              <div class="field">
+                <label for="mask-passphrase">Passphrase</label>
+                <input type="password" id="mask-passphrase" autocomplete="off" spellcheck="false" aria-describedby="mask-pass-hint">
+              </div>
+              <div class="field">
+                <label for="mask-passphrase-confirm">Type the passphrase again</label>
+                <input type="password" id="mask-passphrase-confirm" autocomplete="off" spellcheck="false">
+              </div>
+              <p id="mask-pass-space-hint" class="alert alert-info" role="status" hidden>Your passphrase starts or ends with a space. Spaces count, so you'll need to type it exactly the same way every time.</p>
+              <div id="mask-pass-error" class="alert alert-error" role="alert" hidden></div>
+            </div>
+
+            <p id="mask-reuse-pass-note" class="hint" hidden>This key will be protected with the same passphrase you typed to unlock the key you are reusing. Changing a key's passphrase is not supported.</p>
+
+            <div class="alert alert-danger key-warning">
+              <p id="mask-key-warning-text"></p>
+            </div>
+            <div id="mask-reuse-downgrade" class="alert alert-warning" role="status" hidden></div>
+            <div class="button-row">
+              <button type="button" id="mask-download-key" class="btn btn-danger">Download key (not encrypted)</button>
+            </div>
+            <p id="mask-download-key-name" class="hint"></p>
+            <p id="mask-key-status" class="hint" role="status"></p>
+            <div id="mask-key-error" class="alert alert-error" role="alert" hidden></div>
+            <div id="mask-earlier-copy" class="alert alert-warning" role="status" hidden></div>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <!-- ===================== UNMASK ===================== -->
+    <section id="panel-unmask" class="tab-panel" role="tabpanel" aria-labelledby="tab-unmask" tabindex="-1" hidden>
+      <div class="panel-top">
+        <p class="panel-intro">Put the real values back into a file or text the AI gives you.</p>
+        <button type="button" id="unmask-start-over" class="btn btn-secondary">Start over</button>
+      </div>
+
+      <div id="unmask-error" class="alert alert-error" role="alert" hidden></div>
+
+      <div id="unmask-drop" class="drop-zone">
+        <p class="drop-title">Drop files here</p>
+        <p class="hint" id="unmask-drop-hint">Drag the key and the file from the AI onto this tab, together or one at a time. The tool works out which one is the key. You can also choose them below, in steps 1 and 2.</p>
+        <div class="file-row">
+          <label class="btn btn-secondary file-label" for="unmask-drop-files">
+            Choose the key and the file together
+            <input type="file" id="unmask-drop-files" class="visually-hidden" multiple accept=".json,.xlsx,.csv,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-describedby="unmask-drop-hint">
+          </label>
+        </div>
+        <p id="unmask-drop-status" class="hint" role="status"></p>
+      </div>
+
+      <ol class="steps">
+        <!-- Step 1 -->
+        <li class="step" id="unmask-step-1">
+          <h2 class="step-title" tabindex="-1"><span class="step-num">1</span> Choose your key</h2>
+          <p>Choose the key file that was downloaded when the data was masked (its name ends in .pmkey.json). It is read only inside this browser tab. If the key is protected with a passphrase, you will be asked for it.</p>
+          <div class="file-row">
+            <label class="btn btn-primary file-label" for="unmask-key-file">
+              Choose key file
+              <input type="file" id="unmask-key-file" class="visually-hidden" accept=".json,application/json">
+            </label>
+          </div>
+          <div id="unmask-pass-wrap" class="pass-fields" hidden>
+            <p>This key is protected with a passphrase.</p>
+            <div class="field">
+              <label for="unmask-passphrase">Passphrase for this key</label>
+              <p class="hint" id="unmask-passphrase-hint">Type it exactly as it was typed when the key was saved. Capital letters and spaces count.</p>
+              <input type="password" id="unmask-passphrase" autocomplete="off" spellcheck="false" aria-describedby="unmask-passphrase-hint">
+            </div>
+            <div class="button-row">
+              <button type="button" id="unmask-unlock" class="btn btn-primary">Unlock key</button>
+              <span id="unmask-unlock-status" class="progress-text" role="status"></span>
+            </div>
+          </div>
+          <div id="unmask-key-info" class="info-box" hidden></div>
+        </li>
+
+        <!-- Step 2 -->
+        <li class="step" id="unmask-step-2">
+          <h2 class="step-title" tabindex="-1"><span class="step-num">2</span> Choose what to unmask</h2>
+          <p>Choose the .xlsx or .csv file the AI gave you, or paste text the AI wrote.</p>
+          <div class="file-row">
+            <label class="btn btn-primary file-label" for="unmask-file">
+              Choose file
+              <input type="file" id="unmask-file" class="visually-hidden" accept=".xlsx,.csv,.xls,.xlsm,.xlsb,.ods,.numbers,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+            </label>
+          </div>
+          <div id="unmask-sheet-wrap" class="field sheet-field" hidden>
+            <label for="unmask-sheet">Sheet to unmask</label>
+            <p class="hint" id="unmask-sheet-hint">This workbook has more than one sheet. Choose ONE. Only that sheet is restored. The other sheets, including hidden ones, are not included in the restored file.</p>
+            <select id="unmask-sheet" aria-describedby="unmask-sheet-hint"></select>
+          </div>
+          <div class="field">
+            <label for="unmask-text">Or paste text</label>
+            <p class="hint" id="unmask-text-hint">Paste the AI's answer here. It should contain placeholder labels like First-1 or ID-4.</p>
+            <textarea id="unmask-text" rows="8" autocomplete="off" spellcheck="false" aria-describedby="unmask-text-hint"></textarea>
+          </div>
+          <button type="button" id="unmask-use-text" class="btn btn-secondary">Unmask this text</button>
+
+          <div id="unmask-scan-progress" class="progress-wrap" hidden>
+            <progress id="unmask-scan-progress-bar" max="100" value="0">0%</progress>
+            <span id="unmask-scan-progress-text" class="progress-text">Working...</span>
+          </div>
+
+          <div id="unmask-input-info" class="info-box" hidden></div>
+          <div id="unmask-input-warning" class="alert alert-warning" role="status" hidden></div>
+        </li>
+
+        <!-- Step 3 -->
+        <li class="step" id="unmask-step-3" hidden>
+          <h2 class="step-title" tabindex="-1"><span class="step-num">3</span> Review replacements</h2>
+          <div id="unmask-match-warning" class="alert alert-warning" role="status" hidden></div>
+          <div id="unmask-found"></div>
+          <p class="hint">Checked items are replaced with the real values when you press "Apply checked". Unchecked items stay as they are.</p>
+          <div id="unmask-review"></div>
+          <div id="unmask-apply-progress" class="progress-wrap" hidden>
+            <progress id="unmask-apply-progress-bar" max="100" value="0">0%</progress>
+            <span id="unmask-apply-progress-text" class="progress-text">Restoring...</span>
+          </div>
+        </li>
+
+        <!-- Step 4 -->
+        <li class="step" id="unmask-step-4" hidden>
+          <h2 class="step-title" tabindex="-1"><span class="step-num">4</span> Get the restored result</h2>
+          <div class="alert alert-danger">
+            <p><strong>The restored data contains real PII. Do not upload it to AI tools.</strong></p>
+          </div>
+          <h3>Summary</h3>
+          <div id="unmask-summary"></div>
+
+          <div id="unmask-out-file" hidden>
+            <div class="button-row">
+              <button type="button" id="unmask-download-file" class="btn btn-primary">Download restored file</button>
+              <span id="unmask-write-status" class="progress-text" role="status"></span>
+            </div>
+            <p id="unmask-download-file-name" class="hint"></p>
+          </div>
+
+          <div id="unmask-out-text" hidden>
+            <div class="field">
+              <label for="unmask-out-text-area">Restored text</label>
+              <textarea id="unmask-out-text-area" rows="10" readonly spellcheck="false"></textarea>
+            </div>
+            <div class="button-row">
+              <button type="button" id="unmask-copy-text" class="btn btn-primary">Copy restored text</button>
+              <span id="unmask-copy-status" role="status"></span>
+            </div>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <!-- ===================== VIEW KEY ===================== -->
+    <section id="panel-view" class="tab-panel" role="tabpanel" aria-labelledby="tab-view" tabindex="-1" hidden>
+      <div class="panel-top">
+        <p class="panel-intro">See what each placeholder label stands for.</p>
+        <button type="button" id="view-start-over" class="btn btn-secondary">Start over</button>
+      </div>
+
+      <div id="view-error" class="alert alert-error" role="alert" hidden></div>
+
+      <ol class="steps">
+        <!-- Step 1 -->
+        <li class="step" id="view-step-1">
+          <h2 class="step-title" tabindex="-1"><span class="step-num">1</span> Choose your key</h2>
+          <p>Choose a key file (its name ends in .pmkey.json). It is read only inside this browser tab. If the key is protected with a passphrase, you will be asked for it.</p>
+          <p class="hint">The key can only be looked at here. It can't be downloaded or exported from this tab. When you leave this tab, the key is cleared from the page.</p>
+          <div class="file-row">
+            <label class="btn btn-primary file-label" for="view-key-file">
+              Choose key file
+              <input type="file" id="view-key-file" class="visually-hidden" accept=".json,application/json">
+            </label>
+          </div>
+          <div id="view-pass-wrap" class="pass-fields" hidden>
+            <p>This key is protected with a passphrase.</p>
+            <div class="field">
+              <label for="view-passphrase">Passphrase for this key</label>
+              <p class="hint" id="view-passphrase-hint">Type it exactly as it was typed when the key was saved. Capital letters and spaces count.</p>
+              <input type="password" id="view-passphrase" autocomplete="off" spellcheck="false" aria-describedby="view-passphrase-hint">
+            </div>
+            <div class="button-row">
+              <button type="button" id="view-unlock" class="btn btn-primary">Unlock key</button>
+              <span id="view-unlock-status" class="progress-text" role="status"></span>
+            </div>
+          </div>
+          <div id="view-key-info" class="info-box" hidden></div>
+        </li>
+
+        <!-- Step 2 -->
+        <li class="step" id="view-step-2" hidden>
+          <h2 class="step-title" tabindex="-1"><span class="step-num">2</span> Look up labels</h2>
+          <div class="field">
+            <label for="view-search">Search</label>
+            <p class="hint" id="view-search-hint">Type part of a label, a name, an ID, an email, or a type (like "first name").</p>
+            <input type="search" id="view-search" autocomplete="off" spellcheck="false" aria-describedby="view-search-hint" aria-controls="view-rows">
+          </div>
+          <p id="view-count" class="hint" role="status"></p>
+          <div class="table-wrap">
+            <table class="summary-table view-table">
+              <caption class="visually-hidden">Labels in this key</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Type</th>
+                  <th scope="col">Label</th>
+                  <th scope="col">Original</th>
+                  <th scope="col">Other spellings seen</th>
+                </tr>
+              </thead>
+              <tbody id="view-rows"></tbody>
+            </table>
+          </div>
+        </li>
+      </ol>
+    </section>
+
+    <!-- ===================== HELP ===================== -->
+    <details class="panel-details">
+      <summary>What "reversible" means here</summary>
+      <ul>
+        <li>Each placeholder label (like First-1 or ID-4) is restored to the real value it stands for.</li>
+        <li>Spellings that were merged during masking (for example "joe " and "JOE") are restored as one standard spelling ("Joe"), not their exact original form.</li>
+        <li>Cells the tool did not mask are left exactly as they were, with one exception: in a restored .csv file, a cell that starts with =, +, -, @, a tab, or a line break gets an apostrophe (') added at the start so it can't run as a formula. Plain negative numbers like -5 are left alone. In a restored .xlsx file, restored values are plain text cells, which never run as formulas.</li>
+        <li>In an Excel file, the tool reads each cell the way Excel shows it. For example, an ID shown as 00123 is masked and restored as the text "00123".</li>
+        <li>The tool cannot rebuild your original file from AI output. The AI may have reordered, summarized, or rewritten the content. Keep your original file in approved school storage.</li>
+      </ul>
+    </details>
+
+    <!-- ===================== SELF-TEST ===================== -->
+    <details class="panel-details selftest" id="selftest">
+      <summary>Self-test (for checking the tool)</summary>
+      <p>Runs built-in checks using made-up data only. Nothing is uploaded or downloaded. Running it clears anything you were working on in the Mask, Unmask, and View key tabs. Some checks protect test keys with a passphrase, so the whole run can take a minute.</p>
+      <button type="button" id="selftest-run" class="btn btn-secondary">Run self-test</button>
+      <p id="selftest-summary" class="selftest-summary" role="status"></p>
+      <ol id="selftest-results" class="selftest-results"></ol>
+    </details>
+  </main>
+
+  <footer class="site-footer">
+    <p>PII Mask &amp; Unmask. Masked output is pseudonymized, not anonymous. The tool protects only the columns and words it is told about.</p>
+  </footer>
+
+  <script src="xlsx.full.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
