@@ -23,7 +23,7 @@ Design principles:
   - **Encryption** (`window.isSecureContext` and `crypto.subtle`). If either is missing, or an encryption operation fails because the browser does not support it, treat passphrase protection as unavailable: disable creating, loading, and unlocking keys protected with a passphrase, and show: "Passphrase protection is unavailable in this browser or page context. You can still mask and unmask using keys that are not protected by a passphrase." Workflows that don't use passphrase protection continue as long as their other requirements (including secure randomness, where needed) are met.
 - Render all spreadsheet cells, pasted text, and key contents as plain text (`textContent` / `createTextNode`). Never use `innerHTML` or similar for user data.
 - Do not include any feature that sends data to an AI or any other service.
-- Banner: "Files are processed only on this device. Nothing is uploaded or saved."
+- Banner: "Files are processed only on this device. Nothing is uploaded. Files you download are saved on your computer." (step 10)
 - "Start over" and page close: discard all references to file data, previews, loaded key data (unencrypted or decrypted), passphrases, file inputs, and revoke download URLs. Do not claim secure memory erasure.
 - Keep the page responsive for files up to 50,000 rows (process in chunks, with a progress indicator). The one exception is the moment the spreadsheet library reads or writes an .xlsx file, which it does in a single step. Show "Reading file..." or "Writing file..." before it starts.
 
@@ -41,6 +41,7 @@ Design principles:
 - Extra words tagged "Other" → `Other-1`, `Other-2`, ...
 - Each type has its own counter. Numbers are plain integers with no padding.
 - Assign numbers to new values in a random (shuffled) order, not row order, so labels don't reveal alphabetical or roster position. When reusing a key, continue numbering from the highest existing number for each type.
+- While the same file is loaded, a value keeps its label every time the file is masked again (leak fixes, un-merging, changed column types). New values get numbers after the highest number used so far for that type. A number is never given to a different value, even if its value is no longer masked. The one exception is choosing a key to reuse after masking: that key's labels come first, and the page says to delete any masked file or key already downloaded for this file. (step 8)
 - Before masking, scan every cell that will be in the masked file (the header row and the data rows, in columns that are not removed) for text that already looks like a label (`First-`, `Last-`, `ID-`, `Email-`, `Other-` followed by digits, any capitalization). If found, show where and block masking until the user resolves it, since it would make unmasking ambiguous.
 
 ## Matching rules (one shared implementation)
@@ -54,6 +55,7 @@ Masking, unmasking, and the leak check must all use ONE shared matching function
 ## Reading and writing files
 - Only .csv and .xlsx are accepted. Older or other spreadsheet formats (.xls, .xlsb, .ods, .numbers) are rejected with: "This tool reads .xlsx and .csv files. Open the file in Excel or Google Sheets, save it as .xlsx or .csv, and try again." Files ending in .tsv, .txt, or .xltx get the same message. Any other file type gets: "This tool reads .xlsx and .csv files. The file you chose isn't one of these."
 - CSV: read every cell as raw text with no number or date conversion (so "00123" stays "00123"). Write back as text. Output is UTF-8 with a byte-order mark. If the input contains garbled characters (U+FFFD), warn that the file may not be UTF-8 and suggest re-saving it as UTF-8.
+- CSV (step 8): stop and name the row when: text other than spaces follows a closing quotation mark; a cell starts with spaces and then a quotation mark that is not closed before the next comma; or, in Mask, a row has non-blank cells beyond the last header column. The message suggests opening the file in Excel or Google Sheets, checking that row, and saving it as CSV UTF-8. Quotation marks inside an unquoted cell (such as 6'2") are kept as they are. In Unmask, a row with cells beyond the first row's columns is a warning, not a stop.
 - XLSX: read with cell types, dates, and number formats. Build the output as a brand-new workbook containing one sheet named "Data" with only the approved values, and no workbook properties set. Retained cells keep their underlying value, type, and number format (numbers keep full precision, dates stay dates). Masked cells are written as text. Never write any cell as a formula. No comments/notes, hyperlinks, named ranges, other sheets, or file metadata are carried over.
 - XLSX: wherever the tool reads a cell as text (column previews, header detection, masking, free-text scanning, and the leak check), it uses the cell's displayed text as Excel shows it. For example, an ID stored as the number 123 with the format 00000 is read as "00123"; that becomes the original in the key, and it restores as the text "00123". Cells kept as-is are still written with their underlying value, type, and number format.
 - XLSX: if a column to be masked holds a number that Excel shows in scientific notation (such as 1.23457E+11), stop masking and list those cells, because different values could look the same.
@@ -133,6 +135,8 @@ Required before download. Shows the Replacement Review component (below) for fre
   - Birthdates after a cue word: a date (numbers, or a month name with a day) right after "DOB", "date of birth", "birthdate", "birthday", or "born" (optionally followed by ":", "is", "was", "on", or "in").
   - Short ID numbers after a cue word: 3 or more digits right after "ID", "ID#", "student number", "PIN", or "lunch number".
   - Names after a title: one or two capitalized words right after Mr., Mrs., Ms., Mx., Dr., or Coach that are not already labels.
+  - Headers (step 8): the header of every column in the masked file is also checked for the text warnings (phone numbers, addresses, birthdates, short IDs, titled names, digit strings, and common names). A header warning offers "Mask it everywhere" and "Remove this column". Ordinary headers such as "Student Name" produce nothing.
+  - Formula-like CSV text (step 9): in a CSV file, unmasked text that starts like a formula (same rule as Mode 2, step 7). The text is not changed. The warning suggests using .xlsx, where text is never run as a formula.
 
   Each place in a cell is reported only once, under the first matching kind in this order: phone, address, birthdate, short ID, title name, digit string, common name. (The idea of looking for phone numbers, addresses, cue-word birthdates and IDs, and titled names inside sentences comes from the open-source Shush project; see README.)
 
@@ -216,6 +220,16 @@ Named from the project label (never from the original filename):
 - The key:
   - Unencrypted: `<label>_UNENCRYPTED.pmkey.json`
   - Encrypted: `<label>.pmkey.json`
+
+**Key first (step 9).** The key section comes before the masked file. The masked file's download button stays disabled until the key for the current result has been downloaded. Any change to the result requires downloading the key again. The tool can't tell where the browser saved the key, and says so. Text: "Download the key first. Without it, the data can't be unmasked." After the key downloads: "Check that the key is in your Downloads folder, then move it to private school storage."
+
+**Matching code (step 9).** Four random letters and digits from secure randomness, made once per file loaded, without look-alikes such as 0/O and 1/I. It is added to the end of the project label, so both downloads show it: `fall-roster_code-K7QF_MASKED.xlsx` and `fall-roster_code-K7QF.pmkey.json`.
+- It is stored as the end of the key's `projectLabel`. The key format does not change, and keys without a code keep working.
+- Unmask shows the key's code, or says "This key has no matching code".
+- When a key is reused, the new file gets its own new code in place of the old one. The newest key still unmasks the earlier files even though their codes differ; the Unmask page and the README say this.
+- The code is not written inside the masked file and does not block unmasking. It is a visual check for people.
+
+**Kept columns (step 9).** Step 4 lists every column going out unmasked, with its name, and says how many there are. "No blockers found" adds: "This doesn't prove the file has no personal information." The page also asks the user to open the masked file and look through it before sharing it.
 
 Red warning beside the key download:
 - Unencrypted: "This key is not encrypted. Anyone with this file can read the real names, IDs, and emails. NEVER upload it to an AI. Keep it in private school storage, separate from the masked file. If you lose the key, the data cannot be unmasked."
@@ -320,6 +334,12 @@ Each check becomes required at the build step that builds the feature it tests. 
 - **Earlier copies:** after an unencrypted key download, downloading an encrypted key shows the message about deleting the earlier unprotected copy.
 - **Encryption unavailable (simulated):** the protection checkbox is disabled with the unavailability message; loading an encrypted key stops with that message; masking, saving, and unmasking with an unencrypted key still work.
 - **Secure randomness unavailable (simulated, separately from encryption):** masking and all key saving are disabled with the secure-randomness message; unmasking with an unencrypted key still works. `Math.random` is never used as a substitute.
+- **Labels stay put (step 8):** after a leak fix, an un-merge, and a column type change, every value keeps its label; an older masked file restores exactly with the newer key; no number is ever given to a different value.
+- **Malformed CSV (step 8):** each malformed example stops with the row named; harmless quotation marks are kept exactly; Unmask only warns about extra cells.
+- **Column headers (step 8):** known names in headers are blockers; other names, titled names, phone numbers, and long numbers are warnings that can be fixed with one click; ordinary headers produce nothing.
+- **Key first (step 9):** the masked file can't be downloaded before the key, including after a leak fix.
+- **Matching code (step 9):** the same code is in both file names; it is new when a key is reused; keys without a code still work.
+- **Kept columns and formula warning (step 9):** every kept column is listed; formula-like CSV text gives a warning and is not changed.
 - A corrupted .xlsx (truncated bytes) produces a clear error, not a crash.
 - Performance: a generated 50,000-row, 10-column file with long comment cells masks and unmasks without freezing the page (apart from the .xlsx library step), and reports how long it took and the longest pause.
 - No storage used: localStorage, sessionStorage, and IndexedDB are empty after a full mask and unmask.
@@ -337,6 +357,7 @@ Cover:
   - Downloading a protected key later does not protect or remove unprotected copies saved earlier; delete those copies from wherever they were saved or shared.
 - **Masking several files with the same key:** reuse the newest key for each file; new values are added to the key, so download the key again after every file; unmask the combined result with the newest key.
 - What "reversible" means (semantic restoration, as defined above).
+- **Added in step 10:** the Content-Security-Policy as a server header for hosted copies; what the Network check can't prove; that one key across files lets someone link the same student between them, so unrelated projects should use separate keys; matching codes; and the release list (index.html, app.js, styles.css, xlsx.full.min.js, and README.md, leaving out .git, reports, keys, and data files).
 - **Known limitations:**
   - It protects only what it is told about.
   - The leak check finds likely PII but cannot guarantee none remains.
@@ -359,3 +380,6 @@ Make sure each step works, and its tests pass, before moving on.
 5. XLSX support with values, types, formats, and formula handling. The "Load sample data" button switches from CSV to .xlsx, with real dates, a percentage with extra decimals, a formula cell with a cached result, and a cell comment, so the step 5 checks can run on it.
 6. Key reuse with continued numbering and protection-mode handling, the label-like-text check, the View key tab, the Copy AI instructions button, and drop-both-files unmasking. The checks marked (step 6) become required here.
 7. Sample data completion, the full self-test list, performance test, README, and polish.
+8. Labels that stay put when a file is masked again, malformed CSV checks, and leak-check warnings for column headers. The checks marked (step 8) become required here.
+9. Key-first downloads, matching codes, the kept-column list, and the CSV formula warning. The checks marked (step 9) become required here.
+10. Banner wording, README additions, and the release list.
