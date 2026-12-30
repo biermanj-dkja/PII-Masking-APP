@@ -44,6 +44,9 @@
   const MSG_KEY_ENCRYPTED_WARNING = 'This key can reveal the real data. NEVER upload it to an AI. Store it separately from the masked file, in a private location. If you lose the key or forget the passphrase, the data cannot be unmasked.';
   const MSG_EARLIER_UNPROTECTED_COPY = 'Downloading a protected key does not protect or remove the unprotected key you downloaded earlier. Delete that earlier copy from your Downloads folder and from anywhere you copied or shared it.';
   const MSG_PASSPHRASE_SPACE_HINT = 'Your passphrase starts or ends with a space. Spaces count, so you\'ll need to type it exactly the same way every time.';
+  const CSV_FIX_HINT = 'Open the file in Excel or Google Sheets, check that row, save it again as "CSV UTF-8", and choose it again.';
+  const EXTRA_CELL_ROWS_SHOWN = 5;
+  const MSG_LABELS_KEPT = 'Labels already given out stay the same. If you already downloaded files, download both again so they include this change.';
   const MSG_PASSPHRASE_TOO_SHORT = 'The passphrase must be at least 12 characters long.';
   const MSG_PASSPHRASE_MISMATCH = 'The two passphrases don\'t match. Type the same passphrase in both boxes, exactly the same way.';
   const MSG_REUSE_DOWNGRADE = 'This key was protected with a passphrase. If you download it without protection, anyone with the new file can read the real names, IDs, and emails. Your earlier protected key file is not changed.';
@@ -348,10 +351,17 @@
   /**
    * Parses up to maxRows CSV records starting at character position pos.
    * Every cell stays raw text (no number or date conversion).
+   * Quotation marks inside an unquoted cell (such as 6'2") are kept as they are, but quotation
+   * marks that leave it unclear where a cell ends stop the read (build step 8): text after a
+   * closing quotation mark, or a cell that starts with spaces and an opening one that isn't closed.
+   * rowsBefore is how many records came before this chunk, so messages can name the row.
    * Returns { rows, pos, done }. Throws UserError if a quoted cell is never closed.
    */
-  function parseCsvChunk(text, pos, maxRows) {
+  function parseCsvChunk(text, pos, maxRows, rowsBefore) {
     const rows = [];
+    function damaged(what) {
+      return new UserError('This CSV file looks damaged near row ' + ((rowsBefore || 0) + rows.length + 1) + ': ' + what + ' ' + CSV_FIX_HINT);
+    }
     const len = text.length;
     const delimRe = /[,\r\n]/g;
     while (pos < len && rows.length < maxRows) {
@@ -365,7 +375,7 @@
           for (;;) {
             const q = text.indexOf('"', start);
             if (q === -1) {
-              throw new UserError('This CSV file looks damaged: a quotation mark (") is opened but never closed. Try opening it in Excel or Google Sheets and saving it again as "CSV UTF-8".');
+              throw damaged('a quotation mark (") is opened but never closed.');
             }
             field += text.slice(start, q);
             if (text.charCodeAt(q + 1) === 34) { // escaped quote ""
@@ -376,17 +386,24 @@
             pos = q + 1;
             break;
           }
-          // Tolerate stray characters after the closing quote (keep them).
+          // Only spaces may follow the closing quote (they are kept).
           delimRe.lastIndex = pos;
           const m = delimRe.exec(text);
           const end = m ? m.index : len;
-          if (end > pos) field += text.slice(pos, end);
+          if (end > pos) {
+            const extra = text.slice(pos, end);
+            if (/\S/.test(extra)) throw damaged('there is text right after a closing quotation mark ("), so the tool can\'t tell where the cell ends.');
+            field += extra;
+          }
           pos = end;
         } else {
           delimRe.lastIndex = pos;
           const m = delimRe.exec(text);
           const end = m ? m.index : len;
           field = text.slice(pos, end);
+          if (hasUnclosedSpacedQuote(field)) {
+            throw damaged('a cell starts with a space and then a quotation mark ("), so the tool can\'t tell where the cell ends.');
+          }
           pos = end;
         }
         row.push(field);
@@ -408,12 +425,57 @@
     return { rows: rows, pos: pos, done: pos >= len };
   }
 
+  /**
+   * True for an unquoted cell that starts with spaces and then a quotation mark that isn't closed
+   * in the same cell, like the first half of: Ana, "Lopez, Ruiz". A doubled "" is not a closing mark.
+   */
+  function hasUnclosedSpacedQuote(field) {
+    const m = /^\s+"/.exec(field);
+    return !!m && field.slice(m[0].length).replace(/""/g, '').indexOf('"') === -1;
+  }
+
+  /**
+   * CSV rows with something in a cell beyond the last column of the row at baseIndex (build step 8).
+   * Such rows don't line up, so a name can sit under the wrong heading.
+   * Returns { total, rows: [row numbers in the file, at most limit], width }.
+   */
+  function rowsWithExtraCells(allRows, baseIndex, limit) {
+    const width = allRows[baseIndex].length;
+    const out = { total: 0, rows: [], width: width };
+    for (let r = baseIndex + 1; r < allRows.length; r++) {
+      const row = allRows[r];
+      for (let c = width; c < row.length; c++) {
+        if (isBlank(row[c])) continue;
+        out.total++;
+        if (out.rows.length < limit) out.rows.push(r + 1);
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** "row 3" or "rows 3, 8, and 4 more". */
+  function extraCellRowsText(found) {
+    const more = found.total - found.rows.length;
+    return (found.total === 1 ? 'row ' : 'rows ') + found.rows.join(', ') + (more > 0 ? ', and ' + more + ' more' : '');
+  }
+
+  /** The message that stops masking when CSV rows don't line up with the headers, or ''. */
+  function extraCellsProblem(m) {
+    if (!m || m.format !== 'csv' || !m.allRows || !m.table) return '';
+    const found = rowsWithExtraCells(m.allRows, m.headerIndex, EXTRA_CELL_ROWS_SHOWN);
+    if (!found.total) return '';
+    return 'Some rows in this CSV file have more cells than the header row (row ' + (m.headerIndex + 1) + ', with ' + plural(found.width, 'cell', 'cells') +
+      '), so a name could be in the wrong column: ' + extraCellRowsText(found) + '. Masking is stopped. If row ' + (m.headerIndex + 1) +
+      ' isn\'t the header row, change it under "More options" in step 1. Otherwise: ' + CSV_FIX_HINT;
+  }
+
   /** Parses a whole CSV text in chunks, reporting progress (0..1). */
   async function parseCsvAsync(text, onProgress) {
     let pos = 0;
     let all = [];
     for (;;) {
-      const r = parseCsvChunk(text, pos, CHUNK_ROWS);
+      const r = parseCsvChunk(text, pos, CHUNK_ROWS, all.length);
       for (let i = 0; i < r.rows.length; i++) all.push(r.rows[i]);
       pos = r.pos;
       if (onProgress) onProgress(text.length ? pos / text.length : 1);
@@ -800,7 +862,7 @@
   }
 
   /** Guesses which row holds the column names (0-based). */
-  function detectHeaderRow(allRows) {
+  function detectHeaderRow(allRows, onlyRowsThisLong) {
     const limit = Math.min(allRows.length, HEADER_SCAN_ROWS);
     const counts = [];
     let max = 0;
@@ -812,12 +874,28 @@
     if (max === 0) return 0;
     const need = Math.max(1, Math.ceil(max * 0.8));
     for (let i = 0; i < limit; i++) {
-      if (counts[i] < need) continue;
+      if (onlyRowsThisLong ? (allRows[i].length !== onlyRowsThisLong || counts[i] < onlyRowsThisLong * 0.8) : counts[i] < need) continue;
       const cells = allRows[i].filter(function (v) { return !isBlank(v); });
       const textLike = cells.filter(function (v) { return !/^[\s\d.,$%/:+-]+$/.test(v); }).length;
       if (textLike >= cells.length / 2) return i;
     }
-    return 0;
+    return onlyRowsThisLong ? -1 : 0;
+  }
+
+  /**
+   * The header row of a CSV file. A malformed row with too many cells can look like the fullest
+   * row, and then the real headers and the rows above it would be dropped. So a guess that is
+   * longer than most rows gives way to an earlier row of the usual length (build step 8).
+   */
+  function detectCsvHeaderRow(allRows) {
+    const guess = detectHeaderRow(allRows);
+    const lengths = new Map();
+    allRows.slice(0, HEADER_SCAN_ROWS).forEach(function (r) { lengths.set(r.length, (lengths.get(r.length) || 0) + 1); });
+    let usual = 0;
+    lengths.forEach(function (n, len) { if (len > 1 && (!usual || n > lengths.get(usual))) usual = len; });
+    if (!usual || allRows[guess].length <= usual) return guess;
+    const earlier = detectHeaderRow(allRows, usual);
+    return earlier !== -1 && earlier < guess ? earlier : guess;
   }
 
   /**
@@ -1056,16 +1134,55 @@
     return max;
   };
 
-  /** Gives every new value a label. Numbers are handed out in shuffled order, not row order. */
-  KeyBuilder.prototype.assignLabels = function () {
-    for (let i = 0; i < LABEL_TYPES.length; i++) {
-      const type = LABEL_TYPES[i];
+  /**
+   * The label numbers given out so far for the loaded file (build step 8), so a value keeps its
+   * label when the file is masked again. Without this, a masked file downloaded before a leak fix
+   * and a key downloaded after it would restore the wrong names. It is kept only in this tab's memory.
+   *   numbers: "type, value" -> number     max: the highest number used so far for each type
+   *   merged: "type, group" -> the spelling a merged group's label stands for
+   */
+  function freshLabelMemory() {
+    return { numbers: new Map(), merged: new Map(), max: {} };
+  }
+
+  /**
+   * Gives every new value a label. A value that already had one while this file was loaded gets
+   * the same number again. Other numbers are new: after the highest number used so far, and
+   * handed out in shuffled order, not row order. A number never goes to a different value.
+   */
+  KeyBuilder.prototype.assignLabels = function (memory) {
+    const mem = memory || freshLabelMemory();
+    const self = this;
+    LABEL_TYPES.forEach(function (type) {
+      const used = new Set();
+      self.records[type].forEach(function (rec) { if (rec.label) used.add(labelNumber(type, rec.label)); });
       const fresh = [];
-      this.records[type].forEach(function (rec) { if (!rec.label) fresh.push(rec); });
+      self.records[type].forEach(function (rec, k) {
+        if (rec.label) return;
+        let n = mem.numbers.get(type + '\u0000' + k);
+        if (n === undefined && k !== rec.norm) {
+          // Just un-merged: the spelling the shared label stood for keeps that label.
+          const g = mem.merged.get(type + '\u0000' + rec.norm);
+          if (g !== undefined && k === rec.norm + '\u0001' + g) n = mem.numbers.get(type + '\u0000' + rec.norm);
+        }
+        if (n === undefined || used.has(n)) {
+          fresh.push(rec);
+          return;
+        }
+        used.add(n);
+        rec.label = makeLabel(type, n, self.emailDomain);
+      });
       shuffle(fresh);
-      let next = this.maxNumber(type) + 1;
-      for (let j = 0; j < fresh.length; j++) fresh[j].label = makeLabel(type, next++, this.emailDomain);
-    }
+      let next = Math.max(self.maxNumber(type), mem.max[type] || 0) + 1;
+      fresh.forEach(function (rec) { rec.label = makeLabel(type, next++, self.emailDomain); });
+      mem.max[type] = next - 1;
+      self.records[type].forEach(function (rec, k) {
+        if (rec.reused && rec.counts.size === 0) return; // only in the reused key, not in this file
+        mem.numbers.set(type + '\u0000' + k, labelNumber(type, rec.label));
+        const group = type + '\u0000' + rec.norm;
+        if (k === rec.norm && !mem.merged.has(group)) mem.merged.set(group, canonicalOf(rec));
+      });
+    });
   };
 
   KeyBuilder.prototype.labelFor = function (type, raw) {
@@ -1193,7 +1310,8 @@
    *            reuseEntries: [entries]   a reused key's checked entries (labels and originals kept),
    *            extraWords: [{ type, text }]   from the "Extra words to mask" box,
    *            everywhere: [{ type, text }]   values the user chose to "Mask it everywhere",
-   *            reviewChoices: Map(place id -> checked)   free-text checkboxes the user changed }
+   *            reviewChoices: Map(place id -> checked)   free-text checkboxes the user changed,
+   *            labelMemory: freshLabelMemory()   labels given out so far for this file (updated here) }
    * 1. Structured columns: every value is collected first (so label numbers can be shuffled), then replaced.
    * 2. Free-text columns are scanned afterwards, so every known person is in the key. Each
    *    match starts checked or unchecked as the spec says; checked ones are applied.
@@ -1285,7 +1403,7 @@
     extraWords.forEach(function (x) { builder.ensure(x.type, x.text); });
     everywhere.forEach(function (x) { builder.ensure(x.type, x.text); });
 
-    builder.assignLabels();
+    builder.assignLabels(options.labelMemory);
 
     // Pass 2: build the output for structured columns. Free-text cells are filled in later.
     const keptCols = [];
@@ -1394,7 +1512,7 @@
         const e = entryFor(x.type, x.text);
         if (e) everyDict.addEntry(e);
       });
-      const applyEverywhere = function (v) {
+      const applyEverywhere = function (v, inHeader) {
         const text = String(v);
         const found = findMatches(text, null, everyDict);
         let s = '';
@@ -1403,7 +1521,7 @@
         found.forEach(function (m) {
           if (m.kind !== 'value') return;
           const cls = classifyValueMatch(text, m);
-          if (!cls.checked) return; // left for the leak check to report
+          if (!cls.checked && !inHeader) return; // left for the leak check to report
           s += text.slice(pos, m.start) + cls.replacement;
           pos = m.end;
           n++;
@@ -1412,7 +1530,7 @@
         everywhereReplaced += n;
         return s + text.slice(pos);
       };
-      for (let k = 0; k < outHeader.length; k++) if (!isBlank(outHeader[k])) outHeader[k] = applyEverywhere(outHeader[k]);
+      for (let k = 0; k < outHeader.length; k++) if (!isBlank(outHeader[k])) outHeader[k] = applyEverywhere(outHeader[k], true);
       for (let r = 0; r < total; r++) {
         for (let k = 0; k < outTypes.length; k++) {
           if (outTypes[k] === 'keep' && !isBlank(outRows[r][k])) outRows[r][k] = applyEverywhere(outRows[r][k]);
@@ -2659,6 +2777,7 @@
       columnTypes: [],
       suggested: [],
       splitGroups: new Set(),
+      labelMemory: freshLabelMemory(), // labels given out so far, so masking again keeps them
       garbled: false,
       result: null,
       projectLabel: '',
@@ -3119,6 +3238,41 @@
     unselected: 'Kept as-is, but it may hold personal information'
   };
 
+  // Words that often follow a name in a header ("John Score") and are not part of the name.
+  const HEADER_PLAIN_WORDS = new Set(('absences attendance average avg behavior class column comments count course data date days email final goal goals ' +
+    'grade grades group homework id level math minutes name names notes number percent period phone points progress project quiz rank reading ' +
+    'report room school science score scores section semester status student teacher team term test time total week writing year').split(' '));
+
+  /**
+   * What "Mask it everywhere" masks for a warning found in a header: [{ type, text }].
+   * For a name, the capitalized words next to it are included, because half a name can still
+   * identify someone and the other half may not be on the built-in name lists.
+   */
+  function headerValuesToMask(kind, text, start, end) {
+    const found = text.slice(start, end);
+    if (kind === 'digits' || kind === 'id-cue') return [{ type: 'id', text: found }];
+    if (kind !== 'name-list' && kind !== 'title-name') return [{ type: 'other', text: found }];
+    const words = [];
+    const re = new RegExp(LEAK_WORD_RE.source, 'gu');
+    let e;
+    while ((e = re.exec(text)) !== null) words.push({ text: e[0], start: e.index, end: e.index + e[0].length });
+    function joined(a, b) { return /^(?:\s+|\.\s*|-)$/.test(text.slice(a.end, b.start)); }
+    function couldBeName(w) { return isCapitalized(w.text) && !HEADER_PLAIN_WORDS.has(w.text.toLowerCase()) && !/^(?:Mrs|Mr|Ms|Mx|Dr|Coach)$/i.test(w.text); }
+    let from = words.findIndex(function (w) { return w.end > start; });
+    let to = from;
+    while (to + 1 < words.length && words[to + 1].start < end) to++;
+    const listedFirst = NAME_LIST_FIRST.has(nameListKey(words[from].text));
+    while (to + 1 < words.length && to - from < 2 && joined(words[to], words[to + 1]) && couldBeName(words[to + 1])) to++;
+    // A surname from the list: the word before it is probably the first name.
+    if (kind === 'name-list' && !listedFirst && from > 0 && joined(words[from - 1], words[from]) && couldBeName(words[from - 1])) from--;
+    const run = words.slice(from, to + 1);
+    if (run.length === 1) {
+      const isFirst = kind === 'name-list' && listedFirst;
+      return [{ type: isFirst ? 'first' : 'last', text: run[0].text }];
+    }
+    return run.map(function (w, i) { return { type: i === 0 ? 'first' : 'last', text: w.text }; });
+  }
+
   /**
    * The leak check (spec "Review screen"), run on the final masked output with the shared
    * matching function. Every match is judged on its own: a label in a cell does not make the
@@ -3128,7 +3282,8 @@
    *        collect (optional array: the self-test gets every finding here) }
    * Returns { blockers: [group], warnings: [columnGroup], blockerCount, warningCount }.
    *   group:       { id, kind: 'original'|'email'|'ssn', value, type, outCol, col, count, places: [{ row, fileRow, before, match, after }] }
-   *   columnGroup: { outCol, col, kinds: [{ kind, count, detail, examples }] }
+   *   columnGroup: { outCol, col, kinds: [{ kind, count, detail, examples }],
+   *                  headerValues: [{ type, text }] what "Mask it everywhere" would mask from the header }
    */
   async function runLeakCheck(ctx, onProgress) {
     const report = onProgress || function () {};
@@ -3159,7 +3314,7 @@
     function addWarning(kind, k, r, text, start, end, detail) {
       let wc = warnCols.get(k);
       if (!wc) {
-        wc = { outCol: k, col: ctx.outInputCols[k], kinds: new Map() };
+        wc = { outCol: k, col: ctx.outInputCols[k], kinds: new Map(), headerValues: [] };
         warnCols.set(k, wc);
       }
       let w = wc.kinds.get(kind);
@@ -3168,6 +3323,11 @@
         wc.kinds.set(kind, w);
       }
       w.count++;
+      if (r < 0 && text != null) {
+        headerValuesToMask(kind, text, start, end).forEach(function (v) {
+          if (!wc.headerValues.some(function (x) { return x.type === v.type && x.text === v.text; })) wc.headerValues.push(v);
+        });
+      }
       if (ctx.collect) ctx.collect.push({ cat: 'warning', kind: kind, r: r, k: k, start: text == null ? -1 : start, end: text == null ? -1 : end });
       if (text != null && w.examples.length < LEAK_EXAMPLES) {
         const c = contextOf(text, start, end);
@@ -3216,7 +3376,8 @@
         taken.push([s0, s1]);
         addBlocker('ssn', e[0], 'id', k, r, text, s0, s1);
       }
-      if (!isData || (type !== 'keep' && type !== 'free')) return;
+      // The header of every column is checked for the warnings below (build step 8), whatever its type.
+      if (isData && type !== 'keep' && type !== 'free') return;
       // Warnings for phone numbers, street addresses, birthdates and short IDs after a cue word,
       // and names after a title. These run before the digit and name-list warnings, and each
       // place they report is taken, so one place is reported only once.
@@ -3273,7 +3434,7 @@
         if (!NAME_LIST_FIRST.has(key) && !NAME_LIST_LAST.has(key)) continue;
         if (overlapsAny(taken, s0, s1) || overlapsAny(labelSpans, s0, s1)) continue;
         if (COMMON_WORD_NAMES.has(key) && atSentenceStart(text, s0)) continue;
-        if (MONTH_NAME_WORDS.has(key) && looksLikeMonth(text, s0, s1)) continue;
+        if (MONTH_NAME_WORDS.has(key) && (!isData || looksLikeMonth(text, s0, s1))) continue;
         addWarning('name-list', k, r, text, s0, s1);
       }
     }
@@ -3296,7 +3457,7 @@
       if (!st.parent && PARENT_WORDS_RE.test(s)) st.parent = s;
     }
 
-    // The header row: blockers only.
+    // The header row: blockers, and the same text warnings as the cells below it.
     for (let k = 0; k < width; k++) {
       const h = ctx.outHeader[k];
       if (!isBlank(h)) scanCell(String(h), -1, k);
@@ -3354,7 +3515,7 @@
     Array.from(warnCols.values()).sort(function (a, b) { return a.outCol - b.outCol; }).forEach(function (wc) {
       const kinds = Array.from(wc.kinds.values());
       kinds.forEach(function (w) { warningCount += w.count; });
-      warnings.push({ outCol: wc.outCol, col: wc.col, kinds: kinds });
+      warnings.push({ outCol: wc.outCol, col: wc.col, kinds: kinds, headerValues: wc.headerValues });
     });
     let blockerCount = 0;
     blockers.forEach(function (g) { blockerCount += g.count; });
@@ -3866,7 +4027,7 @@
       if (decoded.garbled) {
         setAlert($('mask-file-warning'), GARBLED_WARNING);
       }
-      applyHeaderIndex(detectHeaderRow(allRows));
+      applyHeaderIndex(detectCsvHeaderRow(allRows));
     } catch (e) {
       show($('mask-read-progress'), false);
       state.mask = freshMaskState();
@@ -3902,6 +4063,7 @@
     show($('mask-step1-more'), true);
     show($('mask-step-2'), true);
     updateRunButton();
+    maskError(extraCellsProblem(m)); // shown right away; masking stops on it too
   }
 
   /**
@@ -4082,6 +4244,11 @@
       maskError('You chose a key to reuse, but it isn\'t unlocked yet. Under "More options", type its passphrase and press "Unlock key", or press "Stop reusing this key".');
       return;
     }
+    const misaligned = extraCellsProblem(m);
+    if (misaligned) {
+      maskError(misaligned);
+      return;
+    }
     if (!remask) m.splitGroups = new Set();
     if (m.review) saveReviewChoices(m);
     invalidateMaskResult();
@@ -4103,6 +4270,7 @@
         extraWords: settings.extraWords,
         everywhere: m.everywhere,
         reviewChoices: m.reviewChoices,
+        labelMemory: m.labelMemory,
         reuseEntries: m.reuse ? m.reuse.key.entries : null
       }, function (f) {
         setProgress('mask-run-progress', 'mask-run-progress-bar', 'mask-run-progress-text', 0.1 + f * 0.9, 'Working...');
@@ -4280,7 +4448,7 @@
       if (boxes[i].dataset.groupId === groupId) { boxes[i].focus(); break; }
     }
     if (m.result) {
-      const note = el('div', { className: 'alert alert-info', role: 'status', text: 'Labels were updated. If you already downloaded files, download both again; the old ones no longer match.' });
+      const note = el('div', { className: 'alert alert-info', role: 'status', text: MSG_LABELS_KEPT });
       $('mask-merged').insertBefore(note, $('mask-merged').firstChild);
     }
   }
@@ -4470,10 +4638,16 @@
       ul.appendChild(item);
     });
     li.appendChild(ul);
-    li.appendChild(el('div', { className: 'button-row' }, [
-      leakButton('Change this column\'s type', function () { goToColumnType(wc.col); }),
-      leakButton('Add words to "Extra words to mask"', goToExtraWords)
-    ]));
+    const buttons = [];
+    if (wc.headerValues.length) {
+      const names = wc.headerValues.map(function (v) { return '"' + v.text + '"'; }).join(', ');
+      li.appendChild(el('p', { className: 'hint', text: 'The column header may name someone. "Mask it everywhere" replaces ' + names + ' with labels in the header, and wherever else the tool finds it.' }));
+      buttons.push(leakButton('Mask it everywhere', function () { fixMaskHeader(wc); }, 'btn-primary'));
+      buttons.push(leakButton('Remove this column', function () { fixRemoveColumn(wc.col); }));
+    }
+    buttons.push(leakButton('Change this column\'s type', function () { goToColumnType(wc.col); }));
+    buttons.push(leakButton('Add words to "Extra words to mask"', goToExtraWords));
+    li.appendChild(el('div', { className: 'button-row' }, buttons));
     return li;
   }
 
@@ -4509,18 +4683,29 @@
   async function afterLeakFix(message) {
     const m = state.mask;
     if (!m.result) return;
-    $('mask-leak').insertBefore(el('div', { className: 'alert alert-info', role: 'status', text: message + ' Labels were updated, so if you already downloaded files, download both again; the old ones no longer match.' }), $('mask-leak').firstChild);
+    $('mask-leak').insertBefore(el('div', { className: 'alert alert-info', role: 'status', text: message + ' ' + MSG_LABELS_KEPT }), $('mask-leak').firstChild);
     $('mask-leak-title').focus();
   }
 
   /** "Mask it everywhere": adds the value to the key and replaces it in every column. */
   async function fixMaskEverywhere(g) {
+    await maskValuesEverywhere([{ type: g.type, text: g.value }]);
+  }
+
+  /** The same for the names or numbers a warning found in a column header. */
+  async function fixMaskHeader(wc) {
+    await maskValuesEverywhere(wc.headerValues);
+  }
+
+  async function maskValuesEverywhere(values) {
     const m = state.mask;
     if (!m || !m.result || state.busy) return;
-    const exists = m.everywhere.some(function (x) { return x.type === g.type && matchKey(x.text) === matchKey(g.value); });
-    if (!exists) m.everywhere.push({ type: g.type, text: g.value });
+    values.forEach(function (v) {
+      const exists = m.everywhere.some(function (x) { return x.type === v.type && matchKey(x.text) === matchKey(v.text); });
+      if (!exists) m.everywhere.push({ type: v.type, text: v.text });
+    });
     await runMask({ remask: true });
-    await afterLeakFix('"' + g.value + '" is now masked everywhere.');
+    await afterLeakFix(values.map(function (v) { return '"' + v.text + '"'; }).join(', ') + (values.length === 1 ? ' is' : ' are') + ' now masked everywhere.');
   }
 
   /** "Remove this column": leaves the column out of the masked file. */
@@ -4820,6 +5005,8 @@
       }
       return false;
     }
+    // The reused key's labels come first, so a label already given out in this tab may now stand for another value.
+    m.reuseChangedLabels = m.labelMemory.numbers.size > 0;
     m.reuse = { key: key, passphrase: key.protection === PROTECTION_PASSPHRASE ? passphrase : null };
     m.reusePending = null;
     $('mask-reuse-passphrase').value = '';
@@ -4871,6 +5058,11 @@
       if (n) next.push(n + ' ' + LABEL_TYPE_PLURAL_LOWER[t] + ' (new ones start at ' + LABEL_PREFIX[t] + '-' + (max + 1) + ')');
     });
     box.appendChild(el('p', { text: 'Contains ' + plural(k.entries.length, 'label', 'labels') + (next.length ? ': ' + next.join(', ') : '') + '.' }));
+    if (m.reuseChangedLabels) {
+      box.appendChild(el('p', null, [el('strong', {
+        text: 'You masked this file before choosing this key, so some labels will change. If you already downloaded a masked file or key for this file, delete both and use only the new ones.'
+      })]));
+    }
     show(box, true);
   }
 
@@ -5498,7 +5690,14 @@
         throw new UserError('This file is empty.');
       }
       u.input = { mode: 'csv', format: 'csv', name: name, rows: rows, cells: null };
-      if (decoded.garbled) setAlert($('unmask-input-warning'), GARBLED_WARNING);
+      const notes = [];
+      if (decoded.garbled) notes.push(GARBLED_WARNING);
+      const extra = rowsWithExtraCells(rows, 0, EXTRA_CELL_ROWS_SHOWN);
+      if (extra.total) {
+        notes.push('Some rows have more cells than the first row, so some values may be in the wrong column: ' + extraCellRowsText(extra) +
+          '. This is normal if the first row is a title. If not, check those rows in the restored file.');
+      }
+      if (notes.length) setAlert($('unmask-input-warning'), notes.join(' '));
     } catch (e) {
       u.input = null;
       unmaskError(e instanceof UserError ? e.message : 'This file couldn\'t be read. It may be damaged or not a normal CSV file.');
@@ -8574,6 +8773,182 @@
         assert(same(shown[PROTECTION_NONE], shown[PROTECTION_PASSPHRASE]), 'View key showed different entries for the two formats');
         selectTab(tabBefore, false);
         return 'View key showed ' + E.length + ' entries in both formats; reuse kept them and added 7 new ones in both formats';
+      }
+    },
+    {
+      name: 'Labels stay put (step 8): after a leak fix, an un-merge, and a column type change, every value keeps its label; an older masked file restores exactly with the newer key; no number is ever given to a different value',
+      fn: async function () {
+        const first = ['Joe', 'Ana', 'Ben', 'Zoe', 'Kai', 'Mia', 'Leo', 'Eva', 'Sam', 'Tia', 'JOE', 'Joe'];
+        const rows = [['First Name', 'Last Name', 'Memo']].concat(first.map(function (f, i) {
+          return [f, 'Quill' + String.fromCharCode(97 + i), i === 0 ? 'write to pat@home.example' : 'ok'];
+        }));
+        await uiLoadCsv(rows, 'stable.csv');
+        const m = state.mask;
+        setColumnTypeOnPage(0, 'first');
+        setColumnTypeOnPage(1, 'last');
+        setColumnTypeOnPage(2, 'keep');
+        const seen = new Map(); // label -> value, over every masking of this file
+        function note(what) {
+          assert(m.result, what + ': masking failed: ' + $('mask-error').textContent);
+          m.result.entries.forEach(function (e) {
+            const v = seen.get(e.label);
+            assert(v === undefined || v === e.original, what + ': ' + e.label + ' stood for "' + v + '" and now stands for "' + e.original + '"');
+            seen.set(e.label, e.original);
+          });
+          return { rows: m.result.outRows.map(function (r) { return r.slice(); }), entries: m.result.entries };
+        }
+        async function restored(rowsIn, entries) {
+          return (await applyUnmask(await scanForUnmask(rowsIn, buildKeyIndex(entries)), { neutralize: true })).rows;
+        }
+        await uiRunMask();
+        const before = note('First masking');
+        const blocker = m.result.leak.blockers[0];
+        assert(blocker && blocker.kind === 'email', 'The planted email is not a blocker');
+        await fixMaskEverywhere(blocker);
+        const after = note('After the leak fix');
+        assert(same(before.rows.map(function (r) { return r.slice(0, 2); }), after.rows.map(function (r) { return r.slice(0, 2); })), 'Labels changed after a leak fix');
+        assert(/stay the same/.test($('mask-leak').textContent), 'The message after a leak fix is missing');
+        const back = await restored(before.rows, after.entries);
+        back.forEach(function (r, i) {
+          const want = first[i] === 'JOE' ? 'Joe' : first[i];
+          assert(r[0] === want && r[1] === rows[i + 1][1], 'The older file restored row ' + (i + 1) + ' as ' + r[0] + ' ' + r[1]);
+        });
+        // Un-merging: "Joe" keeps the shared label; "JOE" gets a number that was never used.
+        const joe = before.rows[0][0];
+        await handleMergeToggle(m.result.mergeGroups[0].id, false);
+        const split = note('After un-merging');
+        assert(split.rows[0][0] === joe, '"Joe" lost its label when un-merged');
+        assert(split.rows[10][0] === 'First-11', '"JOE" should be First-11, not ' + split.rows[10][0]);
+        await handleMergeToggle(m.result.mergeGroups[0].id, true);
+        assert(note('After merging again').rows[10][0] === joe, 'Merging again did not give the shared label back');
+        // A value that stops being masked keeps its number reserved.
+        setColumnTypeOnPage(1, 'remove');
+        await uiRunMask();
+        note('With last names removed');
+        $('mask-extra-words').value = 'Last: Newperson';
+        await uiRunMask();
+        const extra = note('With an extra word').entries.filter(function (e) { return e.type === 'last'; });
+        assert(extra.length === 1 && extra[0].label === 'Last-13', 'A reserved number was reused: ' + JSON.stringify(extra));
+        setColumnTypeOnPage(1, 'last');
+        await uiRunMask();
+        assert(same(note('With last names back').rows.map(function (r) { return r[1]; }), before.rows.map(function (r) { return r[1]; })), 'Last names did not get their labels back');
+        // Numbers are still shuffled for a new file.
+        await uiLoadCsv(rows, 'stable.csv');
+        assert(state.mask.labelMemory.numbers.size === 0, 'A new file should start with no labels given out');
+        // Choosing a key after masking can change labels, so the page says to delete earlier downloads.
+        await uiRunMask();
+        assert(await uiReuseKey(await unencryptedKeyText([testEntry('first', 'First-1', 'Zelda')], 'old')), 'The key was not loaded for reuse');
+        assert(/delete both/.test($('mask-reuse-info').textContent), 'No message about earlier downloads after choosing a key');
+        await uiRunMask();
+        const reused = state.mask.result.entries;
+        assert(reused.filter(function (e) { return e.label === 'First-1'; }).length === 1 && entriesByLabel(reused).get('First-1').original === 'Zelda', 'The reused key\'s label was changed');
+        startOverMask();
+      }
+    },
+    {
+      name: 'Malformed CSV (step 8): text after a closing quotation mark, a space before an opening one, and rows with more cells than the headers stop with the row named; harmless quotation marks (6\'2", William "Bill" Smith, spaces after a quote) are kept exactly; Unmask warns about extra cells',
+      fn: async function () {
+        const bad = [
+          ['Name,Note\nJoe,"a"junk\n', 2, /closing quotation mark/],
+          ['Name,Note\nAna,ok\nJoe,"said "hi, there" to Ana"\n', 3, /closing quotation mark/],
+          ['Name,Last,Grade\nAna, "Lopez, Ruiz",10\n', 2, /starts with a space/],
+          ['Name,Note\nAna,x\nBen, "Lopez\n', 3, /starts with a space/],
+          ['Name,Note\nAna, "say ""hi"", ok"\n', 2, /starts with a space/],
+          ['Name,Note\nJoe,"never closed\nAna,x\n', 2, /never closed/]
+        ];
+        for (let i = 0; i < bad.length; i++) {
+          const text = (await expectUserError(function () { return parseCsvAsync(bad[i][0]); }, bad[i][2], JSON.stringify(bad[i][0]))).message;
+          assert(text.indexOf('near row ' + bad[i][1] + ':') !== -1 && /CSV UTF-8/.test(text), 'Message: ' + text);
+        }
+        // The row number is right in a later chunk too.
+        let late = '';
+        try { await parseCsvAsync('A,B\n' + 'x,y\n'.repeat(CHUNK_ROWS + 5) + 'x,"a"b\n'); } catch (e) { late = e.message; }
+        assert(late.indexOf('near row ' + (CHUNK_ROWS + 7) + ':') !== -1, 'Row number in a later chunk: ' + late);
+        const good = await parseCsvAsync('Name,Height\nJoe,6\'2"\nWilliam "Bill" Smith,"5\'10"""\n"Ana" ,"a,b"  \nBen, "ok"\nCy,"line1\nline2"\nDee,""\n');
+        assert(same(good, [['Name', 'Height'], ['Joe', '6\'2"'], ['William "Bill" Smith', '5\'10"'], ['Ana ', 'a,b  '], ['Ben', ' "ok"'], ['Cy', 'line1\nline2'], ['Dee', '']]), 'Harmless file read as ' + JSON.stringify(good));
+
+        // On the page: extra cells stop masking, and choosing another header row clears it.
+        const bytes = function (t) { return new TextEncoder().encode(t).buffer; };
+        startOverMask();
+        await loadCsvBuffer(bytes('First Name,Grade\nAna,9\nBen,8,Ruizzo\nCy,7\n'), 'extra.csv');
+        assert(/more cells than the header row/.test($('mask-error').textContent) && /: row 3\./.test($('mask-error').textContent), 'Message at loading: ' + $('mask-error').textContent);
+        await uiRunMask();
+        assert(!state.mask.result && /Masking is stopped/.test($('mask-error').textContent), 'Masking was not stopped');
+        assert(state.mask.headerIndex === 0, 'The malformed row was taken for the header row');
+        applyHeaderIndex(2);
+        assert($('mask-error').hidden, 'The message stayed after choosing a row that fits');
+        startOverMask();
+        await loadCsvBuffer(bytes('First Name,Grade,,\nAna,9,,\nBen,8,x,\nCy,7\n'), 'blank.csv');
+        await uiRunMask();
+        assert(state.mask.result, 'Blank headers and short rows should not stop masking: ' + $('mask-error').textContent);
+        startOverMask();
+        await loadCsvBuffer(bytes('First Name,Note\nAna,"a"b\n'), 'quote.csv');
+        assert(!state.mask.table && /near row 2/.test($('mask-error').textContent), 'The page did not show the CSV error: ' + $('mask-error').textContent);
+        startOverMask();
+
+        // Unmask: a warning only.
+        startOverUnmask();
+        await loadUnmaskDataFile(new File(['Name,Grade\nFirst-1,9\nFirst-2,8,extra\n'], 'ai.csv'));
+        assert(state.unmask.input && /more cells than the first row/.test($('unmask-input-warning').textContent) && /row 3\./.test($('unmask-input-warning').textContent), 'Unmask warning: ' + $('unmask-input-warning').textContent);
+        startOverUnmask();
+        return bad.length + ' malformed files stopped';
+      }
+    },
+    {
+      name: 'Column headers (step 8): names, titled names, phone numbers, and long numbers in any column\'s header are warnings; ordinary headers are not; "Mask it everywhere" masks the whole name and "Remove this column" removes it; a known name in a header stays a blocker that can be fixed',
+      fn: async function () {
+        // [header, expected warning kinds, the header after "Mask it everywhere"]
+        const cases = [
+          ['John Doe', 'name-list', /^First-\d+ Last-\d+$/], ['Notes for Mrs. Garcia', 'title-name', /^Notes for Mrs\. Last-\d+$/],
+          ['Zorblat Garcia Score', 'name-list', /^First-\d+ Last-\d+ Score$/], ['Period 3 Maria Score', 'name-list', /^Period 3 First-\d+ Score$/],
+          ['Call 555-010-2671', 'phone', /^Call Other-\d+$/], ['Section 481516', 'digits', /^Section ID-\d+$/], ['PIN 4471', 'id-cue', /^PIN ID-\d+$/]
+        ];
+        for (let i = 0; i < cases.length; i++) {
+          const types = ['keep', 'first', 'free'];
+          for (let t = 0; t < types.length; t++) {
+            const headers = ['ID', cases[i][0]];
+            const r = await maskForTest(headers, [['1', 'Xylo'], ['2', 'Quor']], ['id', types[t]]);
+            const w = r.leak.warnings.filter(function (x) { return x.outCol === 1; })[0];
+            const kinds = w ? w.kinds.map(function (k) { return k.kind; }).filter(function (k) { return k !== 'unselected'; }) : [];
+            assert(same(kinds, [cases[i][1]]), '"' + cases[i][0] + '" (' + types[t] + '): ' + kinds.join(', '));
+            assert(r.leak.blockers.length === 0, '"' + cases[i][0] + '" is a blocker');
+            const fixed = await maskForTest(headers, [['1', 'Xylo'], ['2', 'Quor']], ['id', types[t]], { emailDomain: DEFAULT_EMAIL_DOMAIN, everywhere: w.headerValues });
+            assert(cases[i][2].test(fixed.outHeader[1]), '"' + cases[i][0] + '" became "' + fixed.outHeader[1] + '"');
+            assert(fixed.leak.blockers.length === 0 && !fixed.leak.warnings.some(function (x) { return x.headerValues.length; }), 'Still reported after masking: ' + fixed.outHeader[1]);
+          }
+        }
+        const plain = ['Student Name', 'First Name', 'Last Name', 'Preferred Name', 'Student ID', 'ID Number', 'Email', 'Parent Contact', 'Guardian Phone', 'Date of Birth',
+          'Birthdate', 'Reading Points', 'Grade', 'Grade Level', 'Homeroom', 'Period 3', 'Reading Score', 'Math Total', 'Percent Correct', 'Comments', 'Teacher Notes', 'Days Absent', 'Fall 2026',
+          'April', 'May', 'June', 'August', 'April Attendance', 'Absences June', 'Quiz 1', 'Unit 4 Test', 'IEP', '504 Plan', 'ELL Status', 'Lunch Number', 'Bus Route', 'State Assessment', 'Art', 'Science', 'Final Grade', 'Will Attend', 'Q1 Avg'];
+        const p = await maskForTest(plain, [plain.map(function () { return ''; })], plain.map(function () { return 'keep'; }));
+        const alarms = p.leak.warnings.filter(function (w) { return w.headerValues.length; }).map(function (w) { return plain[w.col]; });
+        assert(alarms.length === 0, 'Ordinary headers reported: ' + alarms.join(', '));
+
+        // On the page.
+        await uiLoadCsv([['First Name', 'John Doe', 'Will total', 'Mrs. Garcia'], ['Will', '9', '4', 'a'], ['Ana', '8', '5', 'b']], 'headers.csv');
+        const m = state.mask;
+        setColumnTypeOnPage(0, 'first');
+        [1, 2, 3].forEach(function (c) { setColumnTypeOnPage(c, 'keep'); });
+        await uiRunMask();
+        assert(m.result.leak.blockers.length === 1 && m.result.leak.blockers[0].col === 2, 'A known name in a header should be a blocker');
+        async function press(col, text) {
+          const items = Array.from($('mask-leak').querySelectorAll('.leak-item')).filter(function (li) { return li.textContent.indexOf('Column ' + columnLetter(col) + ':') !== -1; });
+          const b = items.length && Array.from(items[0].querySelectorAll('button')).filter(function (x) { return x.textContent === text; })[0];
+          assert(b, 'No "' + text + '" button for column ' + columnLetter(col));
+          b.click();
+          await nextTick();
+          for (let i = 0; i < 200 && (state.busy || m.result === null); i++) await nextTick();
+        }
+        await press(2, 'Mask it everywhere');
+        assert(m.result.leak.blockers.length === 0 && /^First-\d+ total$/.test(m.result.outHeader[2]), 'The everyday-word name stayed in the header: ' + m.result.outHeader[2]);
+        await press(1, 'Mask it everywhere');
+        assert(/^First-\d+ Last-\d+$/.test(m.result.outHeader[1]), 'Header after masking: ' + m.result.outHeader[1]);
+        const back = await applyUnmask(await scanForUnmask([m.result.outHeader], buildKeyIndex(m.result.entries)), { neutralize: true });
+        assert(back.rows[0][1] === 'John Doe', 'The header restored as ' + back.rows[0][1]);
+        await press(3, 'Remove this column');
+        assert(m.columnTypes[3] === 'remove' && m.result.outHeader.length === 3, 'The column was not removed');
+        startOverMask();
+        return cases.length + ' headers reported, ' + plain.length + ' ordinary headers not';
       }
     },
     {
