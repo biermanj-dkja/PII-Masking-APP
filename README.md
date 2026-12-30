@@ -2,7 +2,7 @@
 
 A web page that replaces student and staff names, IDs, and emails in a spreadsheet with placeholder labels (such as `First-1` or `ID-4`) before you use the data with an AI tool. When the AI gives something back, the page puts the real values back in.
 
-Everything happens inside the browser tab. Nothing is uploaded or saved by the page.
+Everything happens inside the browser tab. The page uploads nothing. The files you download are saved on your computer, wherever your browser puts downloads.
 
 The masked file is **pseudonymized**, not anonymous: anyone with the key can turn the labels back into real values, and small details may still identify someone. Follow your district's rules on student data.
 
@@ -32,6 +32,11 @@ The tool is four files. Keep them together in one folder, with these exact names
 
 There is nothing to install. This README and `spec.md` are not needed to run the tool.
 
+**When you share or publish the tool, include exactly these five files:** the four above and `README.md`. Leave out:
+- the `.git` folder, which holds every earlier version of the files
+- build reports and `spec.md`
+- keys, rosters, masked files, and restored files
+
 ## 2. Where to host it
 
 **Use a location the district controls.** Whoever can change the hosted files can change what the page does, including making it send data somewhere. Good choices:
@@ -41,6 +46,14 @@ There is nothing to install. This README and `spec.md` are not needed to run the
 **Give it its own web address if you can**, not one shared with unrelated pages. Pages on the same address share browser storage, so another page's saved data can make the "No storage used" self-test fail even though this tool stores nothing.
 
 **Use https.** Browsers turn off encryption on plain http pages, so passphrase protection won't work there.
+
+**Send the security policy from the server too.** The page carries a Content-Security-Policy that blocks its code from opening connections. On a web server you control, ask IT to send the same policy as an HTTP response header, so it applies even if someone removes it from `index.html`:
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'
+```
+
+GitHub Pages doesn't let you set this header. There, the policy inside the page still applies.
 
 **Pin the version and control updates:**
 1. Put one tested version in place, and write down its date and who approved it.
@@ -77,6 +90,13 @@ Another test: load the page, turn off Wi-Fi, and do the whole job. It works the 
 
 The page also carries a Content-Security-Policy with `connect-src 'none'`, which tells the browser to block the page's code from opening connections. You can see it near the top of `index.html`. Browser extensions are outside the page's control, so use a browser profile with only extensions your district trusts.
 
+**What this check can't prove.** It shows what this copy of the page did, in this browser, at that time. It can't show:
+- what a browser extension does with what it sees on the page
+- what a changed copy would do, if someone replaces the hosted files later
+- where files go after you download them, such as a Downloads folder that syncs to the cloud
+
+That is why section 2 limits who can change the files, and why each update needs checking again.
+
 ## 5. Manual checks before rollout
 
 The self-test covers the tool's rules. These checks cover the real browsers and devices. Do them in **each** of these:
@@ -86,12 +106,12 @@ The self-test covers the tool's rules. These checks cover the real browsers and 
 
 Use only the sample data. In each one:
 
-1. **Self-test.** Open the page from the place staff will use it. At the bottom, open **Self-test** and click **Run self-test**. *Working:* "All 77 checks passed", with none skipped. It can take a minute or more on a Chromebook. Note the "Longest pause" in the Performance line.
+1. **Self-test.** Open the page from the place staff will use it. At the bottom, open **Self-test** and click **Run self-test**. *Working:* "All 83 checks passed", with none skipped. It can take a minute or more on a Chromebook. Note the "Longest pause" in the Performance line.
 2. **Mask.** Click **Load sample data**, check "I checked the type of every column", and click **Mask the file**. *Working:* 3 blockers for the "Parent Contact" column, and downloads are off.
-3. **Fix and download.** Click **Mask it everywhere** on each blocker, check "I have reviewed the warnings above", and download the masked file and a key protected with a passphrase. *Working:* both files are in Downloads, and the names end in `_MASKED.xlsx` and `.pmkey.json`.
+3. **Fix and download.** Click **Mask it everywhere** on each blocker and check "I have reviewed the warnings above". *Working:* the masked file's button is still off. Protect the key with a passphrase and download it, then download the masked file. *Working:* both files are in Downloads, the names end in `.pmkey.json` and `_MASKED.xlsx`, and both contain the same matching code (such as `_code-K7QF`).
 4. **Open the masked file** in Google Sheets or Excel. *Working:* labels instead of names, IDs, and emails; dates and percentages look normal; no comment on the first row.
 5. **Copy AI instructions**, then paste into a blank document. *Working:* the full text appears.
-6. **Unmask.** On the **Unmask** tab, drop the masked file and the key together, type the passphrase, click **Apply checked**, and download. *Working:* the restored file shows the real names and IDs such as `004512`.
+6. **Unmask.** On the **Unmask** tab, drop the masked file and the key together, type the passphrase, click **Apply checked**, and download. *Working:* the page shows the same matching code, and the restored file shows the real names and IDs such as `004512`.
 7. **View key.** Open the key, search for "jose", then switch tabs and come back. *Working:* José appears in the search; after switching, the key is gone.
 8. **Keyboard only.** Press **Tab** through Mask steps 1 and 2. *Working:* a dark orange outline always shows where you are, and Enter or Space works the buttons.
 9. **Network check** from section 4.
@@ -100,23 +120,34 @@ Use only the sample data. In each one:
 
 Do this when an AI tool will combine or compare several files, such as one export per class. The same student gets the same labels in every file, and one key unmasks the combined result.
 
-**The rule: always reuse the newest key, and download the key again after every file.**
+**The rule: always reuse the newest key, and download the key again for every file.**
+
+**Use separate keys for unrelated projects.** With one key, the same student has the same label in every file, so anyone who has several of the masked files can link that student's records, even without the key. That is what you want when the files belong together, and a needless risk when they don't.
 
 ### Steps
 
 This example uses three class files.
 
-1. **Class 1.** Mask it as usual. Download the masked file **and the key**.
-2. **Class 2.** Click **Start over** and choose the file. In step 2, open **More options**. Under **Reuse an existing key**, choose the **Class 1 key**. If it is protected, type its passphrase and click **Unlock key**. Mask the file, then download the masked file **and the new key**.
-3. **Class 3.** Do the same, but choose the **Class 2 key**. Download the masked file **and the new key**. This last key covers all three classes.
+1. **Class 1.** Mask it as usual. Download the key, then the masked file.
+2. **Class 2.** Click **Start over** and choose the file. In step 2, open **More options**. Under **Reuse an existing key**, choose the **Class 1 key**. If it is protected, type its passphrase and click **Unlock key**. Mask the file, then download **the new key** and the masked file.
+3. **Class 3.** Do the same, but choose the **Class 2 key**. Download **the new key** and the masked file. This last key covers all three classes.
 4. **AI tool.** Give it the three masked files and the AI instructions. Never give it a key. Ask for the result as one sheet, because Unmask restores one sheet at a time.
 5. **Unmask.** Use the AI's file with the **Class 3 key**, the newest one.
+
+### Matching codes
+
+Each time you load and mask a file, the page makes a short random code, such as `K7QF`, and puts it in the names of both the key and the masked file. Unmask shows the code of the key you chose, so you can check that it goes with your masked file.
+
+- **When you reuse a key, each file gets its own new code.** The newest key's code matches only the last file, but that key still unmasks all the earlier ones.
+- **The code is only for people to compare.** It isn't inside the masked file, and Unmask doesn't check it, because an AI tool usually returns a file with a new name.
+- **Keys made before codes were added still work.** Unmask says "This key has no matching code".
+- **Two sheets from the same workbook share a code** if you mask one after the other without loading the file again. Each key covers only its own sheet, so give each one its own project label.
 
 ### When a file has names the key hasn't seen
 
 - **New names, IDs, and emails are added to the key as you mask.** They get new labels, numbered after the highest ones already in the key. If the key stops at `First-20`, new first names start at `First-21`.
 - **Existing labels never change**, so files you masked earlier still unmask correctly with the newer key.
-- **You must download the key again.** The page can't change the key file already on your computer. The additions are only in the key you download in step 4 of Mask, which holds everything from the old key plus the new entries.
+- **You must download the key again.** The page can't change the key file already on your computer. The additions are only in the key you download in step 4 of Mask, which holds everything from the old key plus the new entries. The masked file's button stays off until you do.
 - **If you unmask with an older key**, labels added later stay as labels. The page lists them as "Not in your key".
 
 To check, look at the summary in Mask step 3. It shows how many labels came from the reused key and how many were added.
@@ -126,7 +157,8 @@ A new name is added automatically only if it is in a column you marked as a name
 ### Tips
 
 - **Don't start a new key for each file.** `First-1` would then mean a different person in each file, and the combined result could restore the wrong names without any warning. Reusing the Class 1 key for both Class 2 and Class 3 causes the same problem.
-- **Type a different project label for each file**, such as `fall-class-2`. Otherwise the page uses the old key's label, and the downloads have the same names as the earlier ones.
+- **Choose the key before you mask the file.** If you mask first and choose a key afterward, some labels change to match that key. The page then tells you to delete anything you already downloaded for that file.
+- **Type a different project label for each file**, such as `fall-class-2`. Otherwise the page uses the old key's label, and only the matching code tells the downloads apart.
 - **Choose the same column types in every file.** For example, mark the student ID column as "ID number" each time.
 - **Make sure IDs are written the same way.** `00123` and `123` get different labels.
 - **Ask the AI to match people by ID, not by name.** Two students named Joe share one first-name label.
@@ -167,7 +199,7 @@ Both formats are UTF-8 text files holding one JSON object. The passphrase is nev
 | `format` | Always `"pii-mask-unmask-key"` |
 | `version` | The number `1` |
 | `protection` | `"none"` for an unencrypted key, or `"passphrase"` for an encrypted key. No other value is valid |
-| `projectLabel` | The project label (text) |
+| `projectLabel` | The project label (text), ending in `_code-` and the four-character matching code. Keys made before codes were added have only the label |
 | `created` | When the key was first made: UTC, in the form `YYYY-MM-DDTHH:MM:SS.sssZ`. Kept when a reused key is saved again |
 | `updated` | When this copy was saved, in the same form |
 
@@ -189,7 +221,7 @@ Example, with made-up values:
   "format": "pii-mask-unmask-key",
   "version": 1,
   "protection": "none",
-  "projectLabel": "masked-2026-12-28",
+  "projectLabel": "masked-2026-12-28_code-K7QF",
   "created": "2026-12-28T15:04:05.678Z",
   "updated": "2026-12-28T15:04:05.678Z",
   "entries": [
@@ -224,7 +256,7 @@ Four more fields. An encrypted key never has `entries`. The three text values ar
    Each value is used exactly as stored. `version` and `iterations` are numbers, and `salt` is the base64 text, not the decoded bytes. `JSON.stringify` adds no spaces between items and leaves accented letters as they are. For example:
 
    ```
-   ["pii-mask-unmask-key",1,"passphrase","masked-2026-12-28","2026-12-28T15:04:05.678Z","2026-12-28T15:04:05.678Z",600000,"AAECAwQFBgcICQoLDA0ODw=="]
+   ["pii-mask-unmask-key",1,"passphrase","masked-2026-12-28_code-K7QF","2026-12-28T15:04:05.678Z","2026-12-28T15:04:05.678Z",600000,"AAECAwQFBgcICQoLDA0ODw=="]
    ```
 
    The `iv` is not in this list. It is a direct input to AES-GCM, so changing it also makes decryption fail.
@@ -252,7 +284,7 @@ Save it as `read_key.py`, then run `python read_key.py your-key.pmkey.json`. An 
 
 ## 10. Known limitations
 
-- **It protects only what it is told about.** A column left as "Keep as-is" is copied as it is.
+- **It protects only what it is told about.** A column left as "Keep as-is" is copied as it is. Mask step 4 lists these columns before you download.
 - **The leak check finds likely PII but cannot guarantee none remains.** Read through the masked file before you share it.
 - **Small groups can still be re-identified.** A unique score, a rare trait, or a school name can point to one student even without a name.
 - **Labels the AI changes too much won't unmask.** Small changes like "First 1" or "First_1" are offered for review. Anything further from the original label is left as it is.
