@@ -196,27 +196,13 @@
         <!-- Step 4 -->
         <li class="step" id="mask-step-4" hidden>
           <h2 class="step-title" tabindex="-1"><span class="step-num">4</span> Download</h2>
-          <p>Download the masked file. Only this file goes to the AI tool.</p>
           <div id="mask-download-gate" class="alert alert-warning" role="status" hidden></div>
-          <div class="button-row">
-            <button type="button" id="mask-download-file" class="btn btn-primary">Download masked file</button>
-            <span id="mask-write-status" class="progress-text" role="status"></span>
-          </div>
-          <p id="mask-download-file-name" class="hint"></p>
-
-          <div class="ai-section">
-            <h3>AI instructions</h3>
-            <p>Paste these instructions into the AI tool along with the masked file, so it keeps the labels as they are.</p>
-            <blockquote id="mask-ai-instructions" class="ai-text"></blockquote>
-            <div class="button-row">
-              <button type="button" id="mask-copy-ai" class="btn btn-secondary">Copy AI instructions</button>
-              <span id="mask-copy-ai-status" role="status"></span>
-            </div>
-          </div>
+          <p>Matching code: <strong id="mask-code"></strong>. It is in both file names, so you can tell later which key goes with which masked file.</p>
 
           <div class="key-section">
-            <h3>The key</h3>
-            <p>The key is what turns the labels back into real names, IDs, and emails later. You need it to unmask. Keep it private and never give it to an AI tool.</p>
+            <h3>First, the key</h3>
+            <p><strong>Download the key first. Without it, the data can't be unmasked.</strong></p>
+            <p>The key is what turns the labels back into real names, IDs, and emails later. Keep it private and never give it to an AI tool.</p>
 
             <div id="mask-key-random-unavailable" class="alert alert-error" role="alert" hidden></div>
 
@@ -254,6 +240,29 @@
             <p id="mask-key-status" class="hint" role="status"></p>
             <div id="mask-key-error" class="alert alert-error" role="alert" hidden></div>
             <div id="mask-earlier-copy" class="alert alert-warning" role="status" hidden></div>
+          </div>
+
+          <div class="ai-section">
+            <h3>Then, the masked file</h3>
+            <p>Only this file goes to the AI tool.</p>
+            <div id="mask-kept" class="info-box"></div>
+            <div id="mask-key-first" class="alert alert-warning" role="status" hidden></div>
+            <div class="button-row">
+              <button type="button" id="mask-download-file" class="btn btn-primary">Download masked file</button>
+              <span id="mask-write-status" class="progress-text" role="status"></span>
+            </div>
+            <p id="mask-download-file-name" class="hint"></p>
+            <p><strong>Before you share it, open the masked file and look through it</strong> for anything that could identify someone.</p>
+          </div>
+
+          <div class="ai-section">
+            <h3>AI instructions</h3>
+            <p>Paste these instructions into the AI tool along with the masked file, so it keeps the labels as they are.</p>
+            <blockquote id="mask-ai-instructions" class="ai-text"></blockquote>
+            <div class="button-row">
+              <button type="button" id="mask-copy-ai" class="btn btn-secondary">Copy AI instructions</button>
+              <span id="mask-copy-ai-status" role="status"></span>
+            </div>
           </div>
         </li>
       </ol>

@@ -46,6 +46,8 @@
   const MSG_PASSPHRASE_SPACE_HINT = 'Your passphrase starts or ends with a space. Spaces count, so you\'ll need to type it exactly the same way every time.';
   const CSV_FIX_HINT = 'Open the file in Excel or Google Sheets, check that row, save it again as "CSV UTF-8", and choose it again.';
   const EXTRA_CELL_ROWS_SHOWN = 5;
+  const MSG_KEY_FIRST = 'The masked file is off until you download its key above. If you change anything in steps 1 to 3, download the key again.';
+  const MSG_KEY_SAVED = 'Check that the key is in your Downloads folder, then move it to private school storage. This page can\'t tell where your browser saved it.';
   const MSG_LABELS_KEPT = 'Labels already given out stay the same. If you already downloaded files, download both again so they include this change.';
   const MSG_PASSPHRASE_TOO_SHORT = 'The passphrase must be at least 12 characters long.';
   const MSG_PASSPHRASE_MISMATCH = 'The two passphrases don\'t match. Type the same passphrase in both boxes, exactly the same way.';
@@ -184,6 +186,9 @@
 
   /** Turns a project label into a safe file name part. Returns '' if nothing usable is left. */
   function sanitizeForFilename(label) {
+    // The matching code is never cut off, however long the label is.
+    const code = fileCodeOf(label);
+    if (code) return sanitizeForFilename(withoutFileCode(label)) + '_code-' + code;
     return String(label)
       .normalize('NFC')
       .trim()
@@ -191,6 +196,29 @@
       .replace(/-{2,}/g, '-')
       .replace(/^[-._]+|[-._]+$/g, '')
       .slice(0, 60);
+  }
+
+  // ---------- Matching code (build step 9) ----------
+  // Four random characters at the end of the project label, so a masked file and its key show
+  // the same code in their names. Letters and digits that look alike are left out, and so are
+  // vowels, so a code never spells a word.
+  const FILE_CODE_CHARS = '34679CDFGHJKMNPQRTVWXY';
+  const FILE_CODE_RE = /_code-([A-Z0-9]{4})$/;
+
+  function makeFileCode() {
+    let s = '';
+    for (let i = 0; i < 4; i++) s += FILE_CODE_CHARS.charAt(randomInt(FILE_CODE_CHARS.length));
+    return s;
+  }
+
+  /** The matching code at the end of a project label, or '' (keys made before step 9 have none). */
+  function fileCodeOf(label) {
+    const m = FILE_CODE_RE.exec(String(label));
+    return m ? m[1] : '';
+  }
+
+  function withoutFileCode(label) {
+    return String(label).replace(FILE_CODE_RE, '');
   }
 
   function maskedFileName(projectLabel, ext) {
@@ -1311,6 +1339,7 @@
    *            extraWords: [{ type, text }]   from the "Extra words to mask" box,
    *            everywhere: [{ type, text }]   values the user chose to "Mask it everywhere",
    *            reviewChoices: Map(place id -> checked)   free-text checkboxes the user changed,
+   *            isCsv: true for a .csv file (adds the formula warning),
    *            labelMemory: freshLabelMemory()   labels given out so far for this file (updated here) }
    * 1. Structured columns: every value is collected first (so label numbers can be shuffled), then replaced.
    * 2. Free-text columns are scanned afterwards, so every known person is in the key. Each
@@ -1556,6 +1585,7 @@
       entries: entries,
       mergeGroups: builder.mergeGroups(),
       emailDomain: emailDomain,
+      isCsv: !!options.isCsv,
       dict: dict,
       keyIndex: buildKeyIndex(entries),
       free: { occ: freeOcc, cells: freeCells, columns: freeCols },
@@ -1630,6 +1660,7 @@
       keyIndex: result.keyIndex,
       exempt: result.exempt,
       emailDomain: result.emailDomain,
+      isCsv: result.isCsv,
       currentYear: new Date().getFullYear()
     };
   }
@@ -2783,6 +2814,8 @@
       projectLabel: '',
       emailDomain: DEFAULT_EMAIL_DOMAIN,
       keyCreated: '',                  // "created" time of this result's key, set at its first save
+      fileCode: '',                    // the matching code in both file names, made at the first masking
+      keyDownloaded: false,            // the key for the current result was downloaded
       unencryptedKeyDownloaded: false, // an unprotected key was downloaded in this masking session
       extraWords: [],                  // from the "Extra words to mask" box: [{ type, text }]
       everywhere: [],                  // values chosen with "Mask it everywhere": [{ type, text }]
@@ -3234,6 +3267,7 @@
     birthdate: 'Dates after a birthday word (such as DOB, birthday, or born)',
     'id-cue': 'Numbers after "ID", "PIN", "student number", or "lunch number"',
     'title-name': 'Names after a title (Mr., Mrs., Ms., Mx., Dr., or Coach)',
+    formula: 'Text that starts like a formula (with =, +, -, or @). It was not changed, but a spreadsheet program could run it when the masked file is opened. To avoid that, save your file as .xlsx and mask that copy: there, text is never run as a formula',
     'id-column': 'Looks like an ID column: mostly unique whole numbers with the same number of digits (5 or more)',
     unselected: 'Kept as-is, but it may hold personal information'
   };
@@ -3250,6 +3284,7 @@
    */
   function headerValuesToMask(kind, text, start, end) {
     const found = text.slice(start, end);
+    if (kind === 'formula') return [];
     if (kind === 'digits' || kind === 'id-cue') return [{ type: 'id', text: found }];
     if (kind !== 'name-list' && kind !== 'title-name') return [{ type: 'other', text: found }];
     const words = [];
@@ -3341,6 +3376,8 @@
       const matches = findMatches(text, ctx.keyIndex, ctx.dict);
       const labelSpans = [];
       const taken = [];
+      // In a .csv, text that starts like a formula could run when the file is opened. Only a warning.
+      if (ctx.isCsv && neutralizeFormula(text) !== text) addWarning('formula', k, r, text, 0, 1);
       const exempt = isData ? (ctx.exempt.get(r + '|' + k) || []) : [];
       for (let i = 0; i < matches.length; i++) {
         const m = matches[i];
@@ -3758,8 +3795,14 @@
     return '';
   }
 
-  function canDownloadMasked() {
+  /** The review is done, so the key can be downloaded. */
+  function canDownload() {
     return downloadBlockedReason() === '';
+  }
+
+  /** The masked file also waits for this result's key (build step 9), so nobody is left without one. */
+  function canDownloadMasked() {
+    return canDownload() && !!state.mask.keyDownloaded;
   }
 
   /** Turns the download buttons on or off and explains why they are off. */
@@ -3767,6 +3810,7 @@
     const m = state.mask;
     const reason = m && m.result ? downloadBlockedReason() : '';
     setAlert($('mask-download-gate'), reason);
+    setAlert($('mask-key-first'), m && m.result && !reason && !m.keyDownloaded ? MSG_KEY_FIRST : '');
     $('mask-download-file').disabled = state.busy || !canDownloadMasked();
     updateKeyUi();
   }
@@ -3809,7 +3853,7 @@
     $('mask-key-warning-text').textContent = encrypted ? MSG_KEY_ENCRYPTED_WARNING : MSG_KEY_UNENCRYPTED_WARNING;
     const btn = $('mask-download-key');
     btn.textContent = encrypted ? 'Download key (protected with a passphrase)' : 'Download key (not encrypted)';
-    btn.disabled = state.busy || !caps.random || !m || !m.result || !canDownloadMasked() || (encrypted && !caps.encryption);
+    btn.disabled = state.busy || !caps.random || !m || !m.result || !canDownload() || (encrypted && !caps.encryption);
     $('mask-download-key-name').textContent = m && m.result
       ? 'File name: ' + keyFileName(m.projectLabel, encrypted ? PROTECTION_PASSPHRASE : PROTECTION_NONE)
       : '';
@@ -3820,6 +3864,7 @@
     if (!state.mask) return;
     state.mask.result = null;
     state.mask.keyCreated = '';
+    state.mask.keyDownloaded = false;
     revokeDownload('masked');
     revokeDownload('key');
     state.mask.review = null;
@@ -4212,7 +4257,7 @@
   }
 
   function readMaskSettings() {
-    const labelRaw = $('mask-project-label').value.trim() || defaultProjectLabel();
+    const labelRaw = withoutFileCode($('mask-project-label').value.trim()).trim() || defaultProjectLabel();
     if (sanitizeForFilename(labelRaw) === '') {
       throw new UserError('Please enter a project label that includes some letters or numbers (under "More options").');
     }
@@ -4271,11 +4316,13 @@
         everywhere: m.everywhere,
         reviewChoices: m.reviewChoices,
         labelMemory: m.labelMemory,
+        isCsv: m.format === 'csv',
         reuseEntries: m.reuse ? m.reuse.key.entries : null
       }, function (f) {
         setProgress('mask-run-progress', 'mask-run-progress-bar', 'mask-run-progress-text', 0.1 + f * 0.9, 'Working...');
       });
-      m.projectLabel = settings.projectLabel;
+      if (!m.fileCode) m.fileCode = makeFileCode();
+      m.projectLabel = withoutFileCode(settings.projectLabel) + '_code-' + m.fileCode;
       m.emailDomain = settings.emailDomain;
       m.extraWords = settings.extraWords;
       m.result = result;
@@ -4286,6 +4333,8 @@
       show($('mask-step-3'), true);
       show($('mask-step-4'), true);
       $('mask-download-file-name').textContent = 'File name: ' + maskedFileName(m.projectLabel, m.format);
+      $('mask-code').textContent = m.fileCode;
+      renderKeptColumns();
       updateDownloadGate();
     } catch (e) {
       show($('mask-run-progress'), false);
@@ -4294,6 +4343,25 @@
       setBusy(false);
     }
     if (m.result && !remask) $('mask-step-3').querySelector('.step-title').focus();
+  }
+
+  /** Step 4: every column that goes out unmasked, so nothing kept by default is missed. */
+  function renderKeptColumns() {
+    const m = state.mask;
+    const box = $('mask-kept');
+    clear(box);
+    const kept = m.result.outInputCols.filter(function (c, k) { return m.result.outTypes[k] === 'keep'; });
+    if (!kept.length) {
+      box.appendChild(el('p', { text: 'No columns are set to "Keep as-is".' }));
+      return;
+    }
+    box.appendChild(el('p', null, [el('strong', {
+      text: plural(kept.length, 'column goes', 'columns go') + ' out unmasked, because ' + (kept.length === 1 ? 'it is' : 'they are') + ' set to "Keep as-is":'
+    })]));
+    const ul = el('ul');
+    kept.forEach(function (c) { ul.appendChild(el('li', { text: leakColumnName(c) })); });
+    box.appendChild(ul);
+    box.appendChild(el('p', { text: 'If any of these could identify someone, change its type in step 2 and mask the file again.' }));
   }
 
   /** Lists label-like text found in the input (step 2). Masking stays stopped until it is gone. */
@@ -4558,6 +4626,8 @@
         setProgress('mask-apply-progress', 'mask-apply-progress-bar', 'mask-apply-progress-text', f, 'Checking for leaks...');
       });
       m.reviewDirty = false;
+      m.keyDownloaded = false; // any change to the result needs its key downloaded again
+      $('mask-key-status').textContent = '';
       setAlert($('mask-freetext-status'), '');
       $('mask-reviewed').checked = false;
       revokeDownload('masked');
@@ -4571,7 +4641,7 @@
       setBusy(false);
     }
     if (ok) {
-      $('mask-leak').insertBefore(el('div', { className: 'alert alert-info', role: 'status', text: 'Your choices were applied and the leak check ran again. If you already downloaded the masked file, download it again.' }), $('mask-leak').firstChild);
+      $('mask-leak').insertBefore(el('div', { className: 'alert alert-info', role: 'status', text: 'Your choices were applied and the leak check ran again. If you already downloaded files, download both again.' }), $('mask-leak').firstChild);
     }
     return ok;
   }
@@ -4657,7 +4727,7 @@
     const box = $('mask-leak');
     clear(box);
     if (leak.blockers.length === 0) {
-      box.appendChild(el('div', { className: 'alert alert-ok', role: 'status', text: 'No blockers found.' }));
+      box.appendChild(el('div', { className: 'alert alert-ok', role: 'status', text: 'No blockers found. This doesn\'t prove the file has no personal information.' }));
     } else {
       const wrap = el('div', { className: 'alert alert-error leak-blockers', role: 'alert' });
       wrap.appendChild(el('p', null, [el('strong', { text: 'Blockers (' + leak.blockers.length + '): downloads are off until each one is fixed.' })]));
@@ -4813,7 +4883,7 @@
    */
   async function downloadKey() {
     const m = state.mask;
-    if (!m || !m.result || state.busy || !canDownloadMasked()) return false;
+    if (!m || !m.result || state.busy || !canDownload()) return false;
     setAlert($('mask-pass-error'), '');
     setAlert($('mask-key-error'), '');
     $('mask-key-status').textContent = '';
@@ -4866,7 +4936,9 @@
     } else {
       m.unencryptedKeyDownloaded = true;
     }
-    $('mask-key-status').textContent = 'Key downloaded: ' + fileName;
+    m.keyDownloaded = true;
+    updateDownloadGate();
+    $('mask-key-status').textContent = 'Key downloaded: ' + fileName + '. ' + MSG_KEY_SAVED;
     return true;
   }
 
@@ -5007,6 +5079,7 @@
     }
     // The reused key's labels come first, so a label already given out in this tab may now stand for another value.
     m.reuseChangedLabels = m.labelMemory.numbers.size > 0;
+    m.fileCode = ''; // files downloaded before this no longer match, so the next ones get a new code
     m.reuse = { key: key, passphrase: key.protection === PROTECTION_PASSPHRASE ? passphrase : null };
     m.reusePending = null;
     $('mask-reuse-passphrase').value = '';
@@ -5019,8 +5092,8 @@
     // Keep the project's name, unless the person already typed their own label.
     const labelBox = $('mask-project-label');
     const current = labelBox.value.trim();
-    if ((current === '' || current === defaultProjectLabel()) && sanitizeForFilename(key.projectLabel) !== '') {
-      labelBox.value = key.projectLabel.slice(0, 60);
+    if ((current === '' || current === defaultProjectLabel()) && sanitizeForFilename(withoutFileCode(key.projectLabel)) !== '') {
+      labelBox.value = withoutFileCode(key.projectLabel).slice(0, 60);
     }
     renderReuseInfo();
     updateKeyUi();
@@ -5474,7 +5547,14 @@
     const parts = LABEL_TYPES.filter(function (t) { return counts[t] > 0; }).map(function (t) {
       return counts[t] + ' ' + LABEL_TYPE_PLURAL_LOWER[t];
     });
-    box.appendChild(el('p', null, [el('strong', { text: 'Key loaded: ' }), k.projectLabel || '(no project label)']));
+    box.appendChild(el('p', null, [el('strong', { text: 'Key loaded: ' }), withoutFileCode(k.projectLabel) || '(no project label)']));
+    const code = fileCodeOf(k.projectLabel);
+    if (code) {
+      box.appendChild(el('p', null, [el('strong', { text: 'Matching code: ' }), code +
+        '. The masked file you gave the AI should have the same code in its name. The code won\'t match if you reused this key for several files: the newest key has the last file\'s code, but it still unmasks the earlier files.']));
+    } else {
+      box.appendChild(el('p', { text: 'This key has no matching code. It was made before codes were added, or its label was changed. It still works.' }));
+    }
     box.appendChild(el('p', {
       text: k.protection === PROTECTION_PASSPHRASE
         ? 'This key is protected with a passphrase, and it was unlocked.'
@@ -6611,7 +6691,7 @@
     assert(state.mask.result && state.mask.result.leak.blockers.length === 0, 'The sample still has blockers after removing "Parent Contact"');
     $('mask-reviewed').checked = true;
     $('mask-reviewed').dispatchEvent(new Event('change'));
-    assert(canDownloadMasked(), 'Downloads are still off: ' + downloadBlockedReason());
+    assert(canDownload(), 'Downloads are still off: ' + downloadBlockedReason());
   }
 
   function lastDownload() {
@@ -6790,7 +6870,7 @@
     assert(state.mask.result && state.mask.result.leak.blockers.length === 0, 'Blockers are left');
     $('mask-reviewed').checked = true;
     $('mask-reviewed').dispatchEvent(new Event('change'));
-    assert(canDownloadMasked(), 'Downloads are still off: ' + downloadBlockedReason());
+    assert(canDownload(), 'Downloads are still off: ' + downloadBlockedReason());
   }
 
   /** Chooses a key to reuse (Mask step 2, "More options") and, if given, types its passphrase. */
@@ -7976,7 +8056,7 @@
         const pc = m.table.headers.indexOf('Parent Contact');
         const kinds = function () { return m.result.leak.blockers.map(function (g) { return g.kind + ':' + g.value; }).sort(); };
         assert(same(kinds(), ['email:rgarcia.family@example.org', 'original:000789', 'original:García']), 'Blockers were ' + kinds().join(', '));
-        assert(!canDownloadMasked() && $('mask-download-file').disabled && $('mask-download-key').disabled, 'Downloads are on although there are blockers');
+        assert(!canDownload() && $('mask-download-file').disabled && $('mask-download-key').disabled, 'Downloads are on although there are blockers');
         assert(!$('mask-download-gate').hidden, 'No message says why downloads are off');
         // Fix the last name only: the cell now contains a label, and the email and ID still block.
         const g1 = m.result.leak.blockers.filter(function (g) { return g.value === 'García'; })[0];
@@ -7986,7 +8066,7 @@
         assert(same(kinds(), ['email:rgarcia.family@example.org', 'original:000789']), 'After masking the name, blockers were ' + kinds().join(', '));
         $('mask-reviewed').checked = true;
         $('mask-reviewed').dispatchEvent(new Event('change'));
-        assert(!canDownloadMasked() && $('mask-download-file').disabled, 'Ticking "I have reviewed" turned downloads on despite blockers');
+        assert(!canDownload() && $('mask-download-file').disabled, 'Ticking "I have reviewed" turned downloads on despite blockers');
         assert(!downloadMaskedFile() && !(await downloadKey()), 'A download worked despite blockers');
         // The 5-digit score is a warning, not a blocker.
         const rp = m.table.headers.indexOf('Reading Points');
@@ -8005,10 +8085,11 @@
         assert(fixed === 'Call the ' + m.result.entries.filter(function (e) { return e.original === 'García'; })[0].label + ' family at ' + emailEntry.label + ' about ' + idEntry.label, 'Fixed cell: ' + fixed);
         assert(m.result.outRows[2][0] === idEntry.label, 'The ID in the Parent Contact cell did not get the same label as the Student ID column');
         // Fixing re-masks, so the review box must be ticked again.
-        assert(!$('mask-reviewed').checked && !canDownloadMasked(), 'The review box should be cleared after the file changed');
+        assert(!$('mask-reviewed').checked && !canDownload(), 'The review box should be cleared after the file changed');
         $('mask-reviewed').checked = true;
         $('mask-reviewed').dispatchEvent(new Event('change'));
-        assert(canDownloadMasked() && !$('mask-download-file').disabled && !$('mask-download-key').disabled, 'Downloads are still off: ' + downloadBlockedReason());
+        assert(canDownload() && $('mask-download-file').disabled && !$('mask-download-key').disabled, 'Downloads are still off: ' + downloadBlockedReason());
+        assert(await downloadKey() && !$('mask-download-file').disabled, 'The key did not turn on the masked file');
         assert(downloadMaskedFile() && lastDownload().kind === 'masked', 'The masked file did not download');
         // Since build step 5 the sample is an .xlsx, so the masked file is read back cell by cell.
         assert(/_MASKED\.xlsx$/.test(lastDownload().fileName), 'Masked file name was ' + lastDownload().fileName);
@@ -8031,21 +8112,21 @@
         for (let i = 0; i < 200 && (state.busy || m.result === null || m.result.leak.blockers.length); i++) await nextTick();
         assert(m.columnTypes[pc] === 'remove' && $('col-type-' + pc).value === 'remove', 'The column was not set to Remove');
         assert(m.result.leak.blockers.length === 0 && m.result.outHeader.indexOf('Parent Contact') === -1, 'Removing the column did not clear the blockers');
-        assert(!canDownloadMasked() && /reviewed the warnings/.test(downloadBlockedReason()), 'Downloads should wait for the review box');
+        assert(!canDownload() && /reviewed the warnings/.test(downloadBlockedReason()), 'Downloads should wait for the review box');
         const warnBtns = Array.from($('mask-leak').querySelectorAll('button')).filter(function (b) { return b.textContent === 'Add words to "Extra words to mask"'; });
         assert(warnBtns.length > 0, 'Warnings have no link to the Extra words box');
         warnBtns[0].click();
         assert(document.activeElement === $('mask-extra-words') && $('mask-extra-words').closest('details').open, 'The Extra words link did not open the box');
         $('mask-reviewed').checked = true;
         $('mask-reviewed').dispatchEvent(new Event('change'));
-        assert(canDownloadMasked(), 'Downloads are off: ' + downloadBlockedReason());
+        assert(canDownload(), 'Downloads are off: ' + downloadBlockedReason());
         // Change a free-text checkbox on the page: downloads wait for "Apply checked".
         const section = $('mask-freetext').querySelector('details.rr-section');
         assert(section && section.open, 'The "Needs a look" section is not open');
         const joeLabel = Array.from(section.querySelectorAll('.rr-group-label')).filter(function (l) { return l.textContent.indexOf('"joe" →') === 0; })[0];
         assert(joeLabel, 'No "joe" group in Needs a look');
         joeLabel.querySelector('input').click();
-        assert(m.reviewDirty && !canDownloadMasked() && /Apply checked/.test(downloadBlockedReason()), 'Changed checkboxes did not turn downloads off');
+        assert(m.reviewDirty && !canDownload() && /Apply checked/.test(downloadBlockedReason()), 'Changed checkboxes did not turn downloads off');
         assert(await applyMaskReview(), 'Apply checked failed');
         const c = m.table.headers.indexOf('Comments');
         const k = m.result.outInputCols.indexOf(c);
@@ -8349,6 +8430,7 @@
         await runMask();
         $('mask-reviewed').checked = true;
         $('mask-reviewed').dispatchEvent(new Event('change'));
+        assert(await downloadKey(), 'The key did not download');
         assert(downloadMaskedFile(), 'The masked file did not download: ' + downloadBlockedReason());
         const out = await readXlsxForTest(lastDownload().blob);
         assert(same(out.wb.SheetNames, [XLSX_OUTPUT_SHEET]), 'Output sheets: ' + out.wb.SheetNames.join(', '));
@@ -8399,7 +8481,7 @@
         assert(m.result, 'Masking did not run: ' + $('mask-error').textContent);
         $('mask-reviewed').checked = true;
         $('mask-reviewed').dispatchEvent(new Event('change'));
-        assert(!canDownloadMasked() && /formula cells have no saved result/.test(downloadBlockedReason()) && !downloadMaskedFile() && !(await downloadKey()), 'Downloads are on although formulas have no result');
+        assert(!canDownload() && /formula cells have no saved result/.test(downloadBlockedReason()) && !downloadMaskedFile() && !(await downloadKey()), 'Downloads are on although formulas have no result');
         assert(/formula/.test($('mask-download-gate').textContent), 'Step 4 does not say why downloads are off');
         // Removing one column leaves the other problem; removing both clears it.
         [2, 3].forEach(function (c, i) {
@@ -8414,7 +8496,7 @@
         await runMask();
         $('mask-reviewed').checked = true;
         $('mask-reviewed').dispatchEvent(new Event('change'));
-        assert(canDownloadMasked() && downloadMaskedFile(), 'Downloads are still off: ' + downloadBlockedReason());
+        assert(canDownload() && (await downloadKey()) && downloadMaskedFile(), 'Downloads are still off: ' + downloadBlockedReason());
         const out = await readXlsxForTest(lastDownload().blob);
         assert(out.data[1][1].t === 'n' && out.data[1][1].v === 30 && out.data[2][1].v === 40, 'The saved results were not written as numbers');
         assert(allXlsxCells(out.data).every(function (x) { return !x.cell.f; }) && out.sheetXml.indexOf('<f') === -1, 'A cell was written as a formula');
@@ -8466,6 +8548,7 @@
         await uiMaskSample();
         const m = state.mask;
         assert(m.format === 'xlsx' && /_MASKED\.xlsx$/.test($('mask-download-file-name').textContent), 'The sample is not handled as .xlsx: ' + $('mask-download-file-name').textContent);
+        assert(await downloadKey(), 'The key did not download');
         assert(downloadMaskedFile(), 'The masked sample did not download');
         const maskedBlob = lastDownload().blob;
         assert(/_MASKED\.xlsx$/.test(lastDownload().fileName), 'Masked file name was ' + lastDownload().fileName);
@@ -8952,6 +9035,152 @@
       }
     },
     {
+      name: 'Key first (step 9): the masked file can\'t be downloaded until this result\'s key has been; a failed key download doesn\'t count; a leak fix, "Apply checked", and masking again each need the key downloaded again',
+      fn: async function () {
+        await uiLoadCsv([['First Name', 'Comments', 'Memo'], ['Joe', 'check on joe', 'ok'], ['Ana', 'fine', 'pat@home.example']], 'first.csv');
+        const m = state.mask;
+        setColumnTypeOnPage(0, 'first');
+        setColumnTypeOnPage(1, 'free');
+        setColumnTypeOnPage(2, 'keep');
+        const file = $('mask-download-file');
+        const note = $('mask-key-first');
+        function review() {
+          $('mask-reviewed').checked = true;
+          $('mask-reviewed').dispatchEvent(new Event('change'));
+        }
+        function locked(what) {
+          review();
+          assert(file.disabled && !downloadMaskedFile(), what + ': the masked file can be downloaded without its key');
+          assert(!note.hidden && /download its key/.test(note.textContent), what + ': the page does not say why');
+        }
+        async function unlock(what) {
+          assert(await downloadKey(), what + ': the key was not downloaded: ' + $('mask-key-error').textContent);
+          assert(!file.disabled && note.hidden && downloadMaskedFile(), what + ': the masked file stayed off after the key');
+          assert(/Downloads folder/.test($('mask-key-status').textContent) && /can't tell where/.test($('mask-key-status').textContent), 'Key message: ' + $('mask-key-status').textContent);
+        }
+        await uiRunMask();
+        await fixMaskEverywhere(m.result.leak.blockers[0]);
+        locked('After masking');
+        // A key that wasn't saved (passphrases don't match) doesn't count.
+        $('mask-key-protect').checked = true;
+        $('mask-key-protect').dispatchEvent(new Event('change'));
+        setMaskPassphrase(TEST_PASSPHRASE, TEST_PASSPHRASE + 'x');
+        assert(!(await downloadKey()), 'Mismatched passphrases were accepted');
+        locked('After a failed key download');
+        $('mask-key-protect').checked = false;
+        $('mask-key-protect').dispatchEvent(new Event('change'));
+        await unlock('First');
+        await fixRemoveColumn(2);
+        locked('After a leak fix');
+        await unlock('Second');
+        m.result.free.occ[0].checked = false;
+        assert(await applyMaskReview(), 'Apply checked failed');
+        locked('After Apply checked');
+        assert($('mask-key-status').textContent === '', 'The old "Key downloaded" message stayed');
+        await unlock('Third');
+        await uiRunMask();
+        locked('After masking again');
+        // On the page, the key comes before the masked file.
+        assert($('mask-download-key').compareDocumentPosition(file) & Node.DOCUMENT_POSITION_FOLLOWING, 'The key is not above the masked file');
+        startOverMask();
+      }
+    },
+    {
+      name: 'Matching code (step 9): both file names carry the same random code, also with a long label; it stays the same after a leak fix and is new for each file and when a key is reused; it is not inside the masked file; Unmask shows it; keys without a code still work',
+      fn: async function () {
+        const rows = [['First Name', 'Memo'], ['Joe', 'pat@home.example'], ['Ana', 'ok']];
+        async function maskIt(label) {
+          setColumnTypeOnPage(0, 'first');
+          setColumnTypeOnPage(1, 'keep');
+          if (label) $('mask-project-label').value = label;
+          await uiRunMask();
+          assert(state.mask.result, 'Masking failed: ' + $('mask-error').textContent);
+        }
+        async function getBoth() {
+          $('mask-reviewed').checked = true;
+          assert(await downloadKey(), 'No key: ' + downloadBlockedReason() + $('mask-key-error').textContent);
+          const key = lastDownload();
+          assert(downloadMaskedFile(), 'No masked file');
+          return { keyName: key.fileName, keyText: await key.blob.text(), fileName: lastDownload().fileName, fileText: await lastDownload().blob.text() };
+        }
+        await uiLoadCsv(rows, 'code.csv');
+        await maskIt('Fall Roster');
+        const code = state.mask.fileCode;
+        assert(new RegExp('^[' + FILE_CODE_CHARS + ']{4}$').test(code) && !/[01OILS5B8Z2]/.test(FILE_CODE_CHARS), 'Code: ' + code);
+        await fixMaskEverywhere(state.mask.result.leak.blockers[0]);
+        const a = await getBoth();
+        assert(a.fileName === 'Fall-Roster_code-' + code + '_MASKED.csv' && a.keyName === 'Fall-Roster_code-' + code + '_UNENCRYPTED.pmkey.json', 'Names: ' + a.fileName + ', ' + a.keyName);
+        assert($('mask-code').textContent === code, 'The page does not show the code');
+        assert(a.fileText.indexOf(code) === -1, 'The code is inside the masked file');
+        assert(same(Object.keys(JSON.parse(a.keyText)), KEY_FIELDS_NONE), 'The key format changed');
+        // Reusing the key: the label box shows the name without the code, and the code is new.
+        await uiLoadCsv(rows.concat([['Kofi', 'ok']]), 'code2.csv');
+        assert(await uiReuseKey(a.keyText), 'The key was not loaded for reuse');
+        assert($('mask-project-label').value === 'Fall Roster', 'Label box: ' + $('mask-project-label').value);
+        await maskIt();
+        const code2 = state.mask.fileCode;
+        assert(code2 && code2 !== code, 'The code was not renewed for the second file');
+        await fixMaskEverywhere(state.mask.result.leak.blockers[0] || { type: 'email', value: 'pat@home.example' });
+        const b = await getBoth();
+        assert(b.fileName === 'Fall-Roster_code-' + code2 + '_MASKED.csv' && b.keyName.indexOf('Fall-Roster_code-' + code2 + '_') === 0, 'Names: ' + b.fileName + ', ' + b.keyName);
+        // The newest key still unmasks the first file.
+        const newest = await unlockKey(parseKeyFile(b.keyText), null);
+        const back = (await applyUnmask(await scanForUnmask(await parseCsvAsync(decodeCsvBytes(new TextEncoder().encode(a.fileText).buffer).text), newest.index), { neutralize: true })).rows;
+        assert(back[1][0] === 'Joe' && back[2][0] === 'Ana', 'The newest key did not restore the first file');
+        // Choosing a key after masking: earlier downloads no longer match, so the code changes.
+        assert(await uiReuseKey(a.keyText), 'The key was not loaded for reuse');
+        await maskIt();
+        assert(state.mask.fileCode !== code2, 'The code stayed the same after choosing another key');
+        // A long label is shortened, never the code. A label typed with a code gets this file's code.
+        await maskIt('L'.repeat(60));
+        assert(new RegExp('^L{60}_code-' + state.mask.fileCode + '_MASKED\\.csv$').test(maskedFileName(state.mask.projectLabel, 'csv')), 'Long name: ' + maskedFileName(state.mask.projectLabel, 'csv'));
+        await maskIt('Spring_code-WXYZ');
+        assert(state.mask.projectLabel === 'Spring_code-' + state.mask.fileCode, 'Label: ' + state.mask.projectLabel);
+        const codes = new Set();
+        for (let i = 0; i < 200; i++) codes.add(makeFileCode());
+        assert(codes.size > 190, 'Codes repeat too often: ' + codes.size);
+        // Unmask shows the code; an older key has none and still works.
+        startOverUnmask();
+        await loadUnmaskKeyText(b.keyText);
+        assert($('unmask-key-info').textContent.indexOf('Matching code: ' + code2) !== -1 && /still unmasks the earlier files/.test($('unmask-key-info').textContent), 'Unmask shows: ' + $('unmask-key-info').textContent);
+        startOverUnmask();
+        await loadUnmaskKeyText(await unencryptedKeyText([testEntry('first', 'First-1', 'Zelda')], 'masked-2026-12-01'));
+        assert(state.unmask.key && /This key has no matching code/.test($('unmask-key-info').textContent), 'Older key: ' + $('unmask-key-info').textContent + $('unmask-error').textContent);
+        startOverUnmask();
+        startOverMask();
+      }
+    },
+    {
+      name: 'Kept columns and formula warning (step 9): step 4 lists every "Keep as-is" column; "No blockers found" says it isn\'t proof; in a .csv, unmasked text that starts like a formula gives a warning and is not changed; plain negative numbers and .xlsx files give none',
+      fn: async function () {
+        const link = '=HYPERLINK("https://example.invalid/","Open")';
+        const rows = [['First Name', 'Link', '=Change', 'Comments', 'Bus'], ['Joe', link, '-5', '- ask Joe', 'x'], ['Ana', '@here', '-3.2', 'fine', 'y'], ['Kofi', '+ extra', '7', '-late', 'z']];
+        await uiLoadCsv(rows, 'formula.csv');
+        const m = state.mask;
+        ['first', 'keep', 'keep', 'free', 'remove'].forEach(function (t, c) { setColumnTypeOnPage(c, t); });
+        await uiRunMask();
+        assert(m.result, 'Masking failed: ' + $('mask-error').textContent);
+        const found = {};
+        m.result.leak.warnings.forEach(function (w) { w.kinds.forEach(function (k) { if (k.kind === 'formula') found[w.col] = k.count; }); });
+        assert(same(found, { 1: 3, 2: 1, 3: 2 }), 'Formula warnings: ' + JSON.stringify(found));
+        assert(m.result.leak.blockers.length === 0 && m.result.outRows[0][1] === link && m.result.outRows[1][1] === '@here' && m.result.outRows[2][3] === '-late', 'A formula-like cell was changed or blocked');
+        assert(/starts like a formula/.test($('mask-leak').textContent) && /\.xlsx/.test($('mask-leak').textContent), 'The warning is not on the page');
+        assert(/No blockers found\. This doesn't prove/.test($('mask-leak').textContent), 'The "No blockers" text is missing its caution');
+        assert(!m.result.leak.warnings.some(function (w) { return w.headerValues.length; }), 'A formula-like header should not offer to mask "="');
+        const items = Array.from($('mask-kept').querySelectorAll('li')).map(function (li) { return li.textContent; });
+        assert(same(items, ['Column B: Link', 'Column C: =Change']) && /2 columns go out unmasked/.test($('mask-kept').textContent), 'Kept columns: ' + $('mask-kept').textContent);
+        setColumnTypeOnPage(1, 'remove');
+        setColumnTypeOnPage(2, 'remove');
+        await uiRunMask();
+        assert(/No columns are set/.test($('mask-kept').textContent), 'With none kept: ' + $('mask-kept').textContent);
+        startOverMask();
+        await loadXlsxBuffer(testXlsxBytes([{ name: 'S', rows: [['First Name', 'Link'], ['Joe', '=not a formula'], ['Ana', '@here']] }]).buffer, 'formula.xlsx');
+        await uiRunMask();
+        assert(state.mask.result && !/starts like a formula/.test($('mask-leak').textContent), 'An .xlsx file got the formula warning');
+        startOverMask();
+      }
+    },
+    {
       name: 'Several files with one key: for each key format, three files masked in a row, reusing the newest key each time, with new values in files 2 and 3; values already in the key keep their labels; the last key restores all three files and a merged file exactly; an older key lists the newer labels as not in the key',
       needsEncryption: true,
       fn: async function () {
@@ -9068,12 +9297,12 @@
         assert(protect.checked && $('mask-pass-fields').hidden, 'Passphrase fields are shown for a reused encrypted key');
         assert(!$('mask-reuse-pass-note').hidden, 'The note about using the same passphrase is not shown');
         assert($('mask-reuse-downgrade').hidden, 'The downgrade warning shows while the box is checked');
-        assert($('mask-download-key-name').textContent === 'File name: reuse-test.pmkey.json', 'Key name: ' + $('mask-download-key-name').textContent);
+        assert($('mask-download-key-name').textContent === 'File name: reuse-test_code-' + state.mask.fileCode + '.pmkey.json', 'Key name: ' + $('mask-download-key-name').textContent);
         const countBefore = state.selfTestDownloads.length;
         assert(await downloadKey(), 'The reused encrypted key was not saved: ' + $('mask-key-error').textContent);
         const d1 = lastDownload();
         const k1 = JSON.parse(await d1.blob.text());
-        assert(d1.fileName === 'reuse-test.pmkey.json' && k1.protection === PROTECTION_PASSPHRASE, 'The saved key is not encrypted: ' + d1.fileName);
+        assert(d1.fileName === 'reuse-test_code-' + state.mask.fileCode + '.pmkey.json' && k1.protection === PROTECTION_PASSPHRASE, 'The saved key is not encrypted: ' + d1.fileName);
         assert(k1.salt !== orig.salt && k1.iv !== orig.iv, 'The salt or IV was reused');
         assert(k1.created === orig.created, '"created" was not kept');
         assert(isIsoUtc(k1.updated) && k1.updated >= orig.updated, '"updated" is wrong: ' + k1.updated);
@@ -9091,13 +9320,13 @@
         assert(await downloadKey(), 'The unencrypted key was not saved');
         const d2 = lastDownload();
         const k2 = JSON.parse(await d2.blob.text());
-        assert(d2.fileName === 'reuse-test_UNENCRYPTED.pmkey.json' && k2.protection === PROTECTION_NONE && Array.isArray(k2.entries), 'The downgraded key is wrong: ' + d2.fileName);
+        assert(d2.fileName === 'reuse-test_code-' + state.mask.fileCode + '_UNENCRYPTED.pmkey.json' && k2.protection === PROTECTION_NONE && Array.isArray(k2.entries), 'The downgraded key is wrong: ' + d2.fileName);
         assert(k2.created === orig.created, '"created" was not kept in the unencrypted key');
         // Checking again uses the same passphrase again; the earlier-copy message now shows.
         protect.click();
         assert(protect.checked && $('mask-pass-fields').hidden && $('mask-reuse-downgrade').hidden, 'Checking again did not go back to the reused passphrase');
         assert(await downloadKey(), 'The key was not saved protected again');
-        assert(lastDownload().fileName === 'reuse-test.pmkey.json' && !$('mask-earlier-copy').hidden, 'The earlier-copy message did not show');
+        assert(lastDownload().fileName === 'reuse-test_code-' + state.mask.fileCode + '.pmkey.json' && !$('mask-earlier-copy').hidden, 'The earlier-copy message did not show');
         await loadKeyText(await lastDownload().blob.text(), TEST_PASSPHRASE);
 
         // The tool never removes encryption on its own: if protection becomes unavailable, the box stays checked and saving stops.
@@ -9361,6 +9590,7 @@
           $('mask-reviewed').checked = true;
           $('mask-reviewed').dispatchEvent(new Event('change'));
           t0 = performance.now();
+          assert(await downloadKey(), 'The key did not download');
           assert(await downloadMaskedFileWithStatus(), 'The masked file was not written: ' + downloadBlockedReason());
           timed('writeMasked', t0);
           const maskedBlob = lastDownload().blob;
@@ -9479,6 +9709,7 @@
       name: 'No storage used: localStorage, sessionStorage, and IndexedDB are empty after a full mask and unmask',
       fn: async function () {
         await uiMaskSample();
+        assert(await downloadKey(), 'The key did not download');
         assert(downloadMaskedFile(), 'The masked file did not download');
         const maskedBytes = new Uint8Array(await lastDownload().blob.arrayBuffer());
         assert(await downloadKey(), 'The key did not download');
