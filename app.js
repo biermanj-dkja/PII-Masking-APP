@@ -1167,16 +1167,18 @@
    * label when the file is masked again. Without this, a masked file downloaded before a leak fix
    * and a key downloaded after it would restore the wrong names. It is kept only in this tab's memory.
    *   numbers: "type, value" -> number     max: the highest number used so far for each type
-   *   merged: "type, group" -> the spelling a merged group's label stands for
+   *   originals: "type, number" -> the original that label stands for. It never changes, even if
+   *              another spelling becomes more common later. Only a reused key's label can replace it.
    */
   function freshLabelMemory() {
-    return { numbers: new Map(), merged: new Map(), max: {} };
+    return { numbers: new Map(), originals: new Map(), max: {} };
   }
 
   /**
    * Gives every new value a label. A value that already had one while this file was loaded gets
    * the same number again. Other numbers are new: after the highest number used so far, and
-   * handed out in shuffled order, not row order. A number never goes to a different value.
+   * handed out in shuffled order, not row order. A number never goes to a different value, and
+   * its label keeps the original it first stood for.
    */
   KeyBuilder.prototype.assignLabels = function (memory) {
     const mem = memory || freshLabelMemory();
@@ -1185,14 +1187,19 @@
       const used = new Set();
       self.records[type].forEach(function (rec) { if (rec.label) used.add(labelNumber(type, rec.label)); });
       const fresh = [];
+      // The number remembered under a name, but only if its label still stands for this value.
+      // (It may not, if a reused key took the number over. An un-merged value must match exactly.)
+      function remembered(name, rec, k) {
+        const n = mem.numbers.get(type + '\u0000' + name);
+        if (n === undefined) return undefined;
+        const form = displayForm(mem.originals.get(type + '\u0000' + n));
+        return k === (k === rec.norm ? form.toLowerCase() : form.toLowerCase() + '\u0001' + form) ? n : undefined;
+      }
       self.records[type].forEach(function (rec, k) {
         if (rec.label) return;
-        let n = mem.numbers.get(type + '\u0000' + k);
-        if (n === undefined && k !== rec.norm) {
-          // Just un-merged: the spelling the shared label stood for keeps that label.
-          const g = mem.merged.get(type + '\u0000' + rec.norm);
-          if (g !== undefined && k === rec.norm + '\u0001' + g) n = mem.numbers.get(type + '\u0000' + rec.norm);
-        }
+        let n = remembered(k, rec, k);
+        // Just un-merged: the spelling the shared label stood for keeps that label.
+        if (n === undefined && k !== rec.norm) n = remembered(rec.norm, rec, k);
         if (n === undefined || used.has(n)) {
           fresh.push(rec);
           return;
@@ -1206,9 +1213,11 @@
       mem.max[type] = next - 1;
       self.records[type].forEach(function (rec, k) {
         if (rec.reused && rec.counts.size === 0) return; // only in the reused key, not in this file
-        mem.numbers.set(type + '\u0000' + k, labelNumber(type, rec.label));
-        const group = type + '\u0000' + rec.norm;
-        if (k === rec.norm && !mem.merged.has(group)) mem.merged.set(group, canonicalOf(rec));
+        const n = labelNumber(type, rec.label);
+        const id = type + '\u0000' + n;
+        mem.numbers.set(type + '\u0000' + k, n);
+        if (rec.reused || !mem.originals.has(id)) mem.originals.set(id, canonicalOf(rec));
+        else rec.original = mem.originals.get(id);
       });
     });
   };
@@ -1222,6 +1231,7 @@
 
   function canonicalOf(rec) {
     if (rec.reused) return rec.reused.original; // a reused key's original never changes
+    if (rec.original) return rec.original; // set when this file was masked before: it never changes either
     let best = null;
     let bestCount = -1;
     rec.counts.forEach(function (count, form) { // Map keeps first-seen order, so ties go to the first spelling seen
@@ -1233,7 +1243,8 @@
   /**
    * Every spelling of a record with how often this file has it: [{ form, count, label, fromKey }].
    * For a reused key's entry, the spellings it already lists come first (count 0 if this file
-   * doesn't have them), then any new spellings from this file.
+   * doesn't have them), then any new spellings from this file. For a label given out in an
+   * earlier masking of this file, its original comes first (count 0 if no longer masked).
    */
   function spellingsOf(rec) {
     const out = [];
@@ -1244,6 +1255,9 @@
         have.add(v);
         out.push({ form: v, count: rec.counts.get(v) || 0, label: rec.label, fromKey: true });
       });
+    } else if (rec.original) {
+      have.add(rec.original);
+      out.push({ form: rec.original, count: rec.counts.get(rec.original) || 0, label: rec.label, fromKey: false });
     }
     rec.counts.forEach(function (count, form) {
       if (have.has(form)) return;
@@ -4485,7 +4499,7 @@
         cb.dataset.locked = '1';
       }
       const spellText = g.spellings.map(function (sp) {
-        return '"' + sp.form + '" (' + (sp.count > 0 ? sp.count : 'from your reused key') + ')';
+        return '"' + sp.form + '" (' + (sp.count > 0 ? sp.count : sp.fromKey ? 'from your reused key' : 'from an earlier masking') + ')';
       }).join(', ');
       const labelText = g.merged
         ? g.spellings[0].label + ' = "' + g.canonical + '"'
@@ -8926,6 +8940,104 @@
         const reused = state.mask.result.entries;
         assert(reused.filter(function (e) { return e.label === 'First-1'; }).length === 1 && entriesByLabel(reused).get('First-1').original === 'Zelda', 'The reused key\'s label was changed');
         startOverMask();
+      }
+    },
+    {
+      name: 'Labels keep their original (step 8): when a file is masked again and another spelling becomes the most common, each label still stands for the spelling it first had; the first downloaded masked file restores exactly with the newer downloaded key, in both key formats; after stopping key reuse, no label moves to another person',
+      fn: async function () {
+        const table = [['Name A', 'Name B'], ['Joe', 'joe'], ['Joe', 'joe'], ['Joe', 'joe']];
+        // Masks with the given column types and downloads the key and the masked file, as a person would.
+        async function save(types, passphrase) {
+          types.forEach(function (t, c) { setColumnTypeOnPage(c, t); });
+          await uiRunMask();
+          return saveCurrent(passphrase);
+        }
+        async function saveCurrent(passphrase) {
+          assert(state.mask.result, 'Masking failed: ' + $('mask-error').textContent);
+          $('mask-reviewed').checked = true;
+          $('mask-key-protect').checked = !!passphrase;
+          $('mask-key-protect').dispatchEvent(new Event('change'));
+          if (passphrase) setMaskPassphrase(passphrase, passphrase);
+          assert(await downloadKey(), 'No key: ' + downloadBlockedReason() + $('mask-key-error').textContent);
+          const keyText = await lastDownload().blob.text();
+          assert(downloadMaskedFile(), 'No masked file');
+          return { keyText: keyText, csv: await lastDownload().blob.text() };
+        }
+        // Reads a downloaded unencrypted key with plain JSON and swaps labels by hand, without the tool's own code.
+        function byHand(csv, keyText) {
+          const map = {};
+          JSON.parse(keyText).entries.forEach(function (e) { map[e.label] = e.original; });
+          return csv.replace(/^\uFEFF/, '').trim().split(/\r?\n/).slice(1).map(function (line) {
+            return line.split(',').map(function (v) { return /^First-\d+$/.test(v) ? map[v] || '(' + v + ' missing)' : v; }).join(',');
+          }).join('|');
+        }
+        function check(what, got, want) { assert(got === want, what + ': expected ' + want + ' but got ' + got); }
+
+        // 1. Another column is masked instead, or as well.
+        for (const second of [['remove', 'first'], ['first', 'first']]) {
+          await uiLoadCsv(table, 'original.csv');
+          const a = await save(['first', 'remove']);
+          const b = await save(second);
+          check('Column change', byHand(a.csv, b.keyText), 'Joe|Joe|Joe');
+          const e = JSON.parse(b.keyText).entries;
+          assert(e.length === 1 && e[0].variants.indexOf('Joe') !== -1 && e[0].variants.indexOf('joe') !== -1, 'Spellings in the key: ' + JSON.stringify(e));
+        }
+        await uiLoadCsv([['Name B', 'Name A'], ['joe', 'Joe']], 'original.csv');
+        const tieA = await save(['remove', 'first']);
+        check('Added column on the left', byHand(tieA.csv, (await save(['first', 'first'])).keyText), 'Joe');
+
+        // 2. A spelling that is no longer in the masked columns is shown as from an earlier masking; un-merging gives "joe" its own label.
+        await uiLoadCsv(table, 'original.csv');
+        const c1 = await save(['first', 'remove']);
+        await save(['remove', 'first']);
+        assert(/"Joe" \(from an earlier masking\), "joe" \(3\)/.test($('mask-merged').textContent), 'Merged spellings shows: ' + $('mask-merged').textContent);
+        await handleMergeToggle(state.mask.result.mergeGroups[0].id, false);
+        const c2 = await saveCurrent();
+        assert(JSON.parse(c2.keyText).entries.every(function (e) { return e.label === 'First-2' && e.original === 'joe'; }), 'Un-merged "joe" took over a label: ' + c2.keyText);
+        check('A label left out of the newer key', byHand(c1.csv, c2.keyText), '(First-1 missing)|(First-1 missing)|(First-1 missing)');
+
+        // 3. Leak fix: the email's original stays, and so does the name's.
+        await uiLoadCsv([['Name A', 'Name B', 'Memo'], ['Joe', 'joe', 'pat@home.example']], 'original.csv');
+        ['first', 'remove', 'keep'].forEach(function (t, c) { setColumnTypeOnPage(c, t); });
+        await uiRunMask();
+        await fixMaskEverywhere(state.mask.result.leak.blockers[0]);
+        const d1 = await saveCurrent();
+        setColumnTypeOnPage(0, 'remove');
+        setColumnTypeOnPage(1, 'first');
+        await uiRunMask();
+        if (state.mask.result.leak.blockers.length) await fixMaskEverywhere(state.mask.result.leak.blockers[0]);
+        check('After a leak fix', byHand(d1.csv, (await saveCurrent()).keyText).split(',')[0], 'Joe');
+
+        // 4. A reused key's original stays after the person stops reusing the key.
+        const oldKey = await unencryptedKeyText([testEntry('first', 'First-1', 'Zelda')], 'old');
+        await uiLoadCsv([['Name A', 'Name B'], ['Ben', 'ZELDA']], 'original.csv');
+        assert(await uiReuseKey(oldKey), 'The key was not loaded for reuse');
+        const r1 = await save(['remove', 'first']);
+        stopReusingKey();
+        check('After stopping key reuse', byHand(r1.csv, (await save(['remove', 'first'])).keyText), 'Zelda');
+        // The same number was given to Ben before the key was chosen. It must not go back to Ben.
+        await uiLoadCsv([['Name A', 'Name B'], ['Ben', 'Zelda']], 'original.csv');
+        await save(['first', 'remove']);
+        assert(await uiReuseKey(oldKey), 'The key was not loaded for reuse');
+        const r2 = await save(['remove', 'first']);
+        stopReusingKey();
+        const r3 = await save(['first', 'first']);
+        check('A label moved to another person', byHand(r2.csv, r3.keyText), 'Zelda');
+        check('The newest file with its own key', byHand(r3.csv, r3.keyText), 'Ben,Zelda');
+
+        // 5. The same with keys protected by a passphrase, restored on the Unmask tab.
+        let protectedToo = false;
+        if (caps.encryption) {
+          await uiLoadCsv(table, 'original.csv');
+          const p1 = await save(['first', 'remove'], TEST_PASSPHRASE);
+          const p2 = await save(['remove', 'first'], TEST_PASSPHRASE);
+          const entries = (await loadKeyText(p2.keyText, TEST_PASSPHRASE)).entries;
+          const back = (await applyUnmask(await scanForUnmask(await parseCsvAsync(p1.csv.replace(/^\uFEFF/, '')), buildKeyIndex(entries)), { neutralize: true })).rows;
+          check('Protected key', back.slice(1).map(function (r) { return r[0]; }).join('|'), 'Joe|Joe|Joe');
+          protectedToo = true;
+        }
+        startOverMask();
+        return 'Checked with unencrypted keys' + (protectedToo ? ' and protected keys' : ' only, because passphrase protection is unavailable here');
       }
     },
     {

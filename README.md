@@ -32,7 +32,7 @@ The tool is four files. Keep them together in one folder, with these exact names
 
 There is nothing to install. This README and `spec.md` are not needed to run the tool.
 
-**When you share or publish the tool, include exactly these five files:** the four above and `README.md`. Leave out:
+**When you share or publish the tool, include exactly these seven files:** the four above, `README.md`, and the two license files, `LICENSE` (this tool) and `SheetJS-LICENSE.txt` (SheetJS). Leave out:
 - the `.git` folder, which holds every earlier version of the files
 - build reports and `spec.md`
 - keys, rosters, masked files, and restored files
@@ -106,7 +106,7 @@ The self-test covers the tool's rules. These checks cover the real browsers and 
 
 Use only the sample data. In each one:
 
-1. **Self-test.** Open the page from the place staff will use it. At the bottom, open **Self-test** and click **Run self-test**. *Working:* "All 83 checks passed", with none skipped. It can take a minute or more on a Chromebook. Note the "Longest pause" in the Performance line.
+1. **Self-test.** Open the page from the place staff will use it. At the bottom, open **Self-test** and click **Run self-test**. *Working:* "All 84 checks passed", with none skipped. It can take a minute or more on a Chromebook. Note the "Longest pause" in the Performance line.
 2. **Mask.** Click **Load sample data**, check "I checked the type of every column", and click **Mask the file**. *Working:* 3 blockers for the "Parent Contact" column, and downloads are off.
 3. **Fix and download.** Click **Mask it everywhere** on each blocker and check "I have reviewed the warnings above". *Working:* the masked file's button is still off. Protect the key with a passphrase and download it, then download the masked file. *Working:* both files are in Downloads, the names end in `.pmkey.json` and `_MASKED.xlsx`, and both contain the same matching code (such as `_code-K7QF`).
 4. **Open the masked file** in Google Sheets or Excel. *Working:* labels instead of names, IDs, and emails; dates and percentages look normal; no comment on the first row.
@@ -163,6 +163,14 @@ A new name is added automatically only if it is in a column you marked as a name
 - **Make sure IDs are written the same way.** `00123` and `123` get different labels.
 - **Ask the AI to match people by ID, not by name.** Two students named Joe share one first-name label.
 - **Keep the newest key safe.** Once you have checked the restored result, you can delete the older keys.
+
+### If you mask the same file again
+
+You might fix a leak, change a column type, or un-merge spellings after you have already downloaded files.
+
+- **Labels keep their meaning while the file stays loaded.** A label always stands for the same value, in the spelling it first had, even if another spelling becomes more common.
+- **Use the key you downloaded with each masked file.** A newer key can leave out labels that are no longer used, for example after you stop masking a column, or merge spellings again after un-merging them. Those labels stay as labels, and Unmask lists them as "Not in your key". The matching code can't tell these downloads apart, because it stays the same while the file is loaded.
+- **The simplest way is to keep only the last pair.** Delete the earlier key and masked file, unless you already gave that masked file to an AI tool.
 
 ## 7. What "reversible" means
 
@@ -354,4 +362,4 @@ SOFTWARE.
 
 ### SheetJS
 
-Excel files are read and written with SheetJS Community Edition (https://sheetjs.com/), Apache License 2.0. The file is used unchanged.
+Excel files are read and written with SheetJS Community Edition (https://sheetjs.com/), Apache License 2.0. The file is used unchanged. The full license is in `SheetJS-LICENSE.txt`.
